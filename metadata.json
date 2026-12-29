@@ -1,0 +1,6 @@
+{
+  "name": "ClarityPDF",
+  "description": "Precision PDF editor that extracts Arabic, English, and numbers while preserving exact original fonts, styling, and layout—even on scanned or photographed documents.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
