@@ -1,7 +1,11 @@
 import { GoogleGenAI } from '@google/genai';
 
+export const config = {
+  maxDuration: 60,
+};
+
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_BASE64_LENGTH = 6 * 1024 * 1024; // stay safely within Vercel body limits
+const MAX_BASE64_LENGTH = 5 * 1024 * 1024; // stay safely under Vercel 4.5MB body limit
 
 interface AnalyzeBlockRaw {
   text: string;
@@ -75,21 +79,20 @@ function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    try {
-      return await fn();
-    } catch (err: any) {
-      lastError = err;
-      const status = err?.status || err?.statusCode || err?.code;
-      const isRetryable =
-        status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
-      if (!isRetryable || attempt === maxRetries) throw err;
-      await new Promise((r) => setTimeout(r, 600 * Math.pow(2, attempt)));
-    }
-  }
-  throw lastError;
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
 }
 
 interface VercelReq {
@@ -100,6 +103,7 @@ interface VercelReq {
 interface VercelRes {
   status: (code: number) => VercelRes;
   json: (payload: unknown) => void;
+  setHeader?: (name: string, value: string) => void;
 }
 
 export default async function handler(req: VercelReq, res: VercelRes) {
@@ -131,7 +135,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return;
     }
     if (imageBase64.length > MAX_BASE64_LENGTH) {
-      res.status(413).json({ error: 'Image is too large for visual detection.' });
+      res.status(413).json({ error: 'Image is too large. Try using Select area on a smaller section.' });
       return;
     }
     if (typeof mimeType !== 'string' || !ALLOWED_MIME_TYPES.has(mimeType)) {
@@ -143,17 +147,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
     const systemInstruction =
       mode === 'region'
-        ? 'Extract verbatim visible text (preserve Arabic, English, Arabic-Indic ٠-٩ vs 0-9 digits strictly) inside this cropped PDF region. Include EVERY visible digit/letter on both ends in box_2d [ymin,xmin,ymax,xmax] 0-1000. Return dir (r=rtl, l=ltr), font, wt (300-800), it (italic), al (l/c/r), rot (line tilt angle in degrees if sloped), scan (bool), blur (0-1), grain (0-1).'
-        : 'Precision OCR for PDF editing. Extract each distinct editable value, date, number, label, or line. CRITICAL: Split labels from values into SEPARATE blocks (e.g. "التاريخ :" separate from "٢٠٢٤/١٢/٨", "No :" separate from "31015382"). Make box_2d [ymin,xmin,ymax,xmax] 0-1000 tightly hug ONLY the characters of that block (include every digit/letter inside that line, zero extra vertical padding into neighboring lines). Preserve Arabic & digits verbatim. Fields: dir (r=rtl, l=ltr), font (sans/serif/mono/arabic_naskh/arabic_sans/arabic_display/handwritten), wt (300-800), it (bool), al (l/c/r), rot (skew degrees if tilted). Page flags: scan (bool), blur (0-1), grain (0-1).';
+        ? 'OCR this cropped PDF region verbatim (preserve Arabic, English, Arabic-Indic ٠-٩ vs 0-9 digits). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 covering all characters. Return dir (r/l), font, wt (300-800), it, al (l/c/r), rot degrees, scan, blur (0-1), grain (0-1).'
+        : 'Fast OCR for PDF editing. Split labels from values into SEPARATE blocks (e.g. "التاريخ :" separate from "٢٠٢٤/١٢/٨", "No :" separate from "31015382"). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 hugging ONLY that block characters (zero extra vertical padding). Preserve Arabic & digits verbatim. Fields: dir (r/l), font, wt (300-800), it, al (l/c/r), rot deg. Page: scan, blur (0-1), grain (0-1).';
 
     const promptText =
       mode === 'region'
-        ? 'OCR this cropped region into JSON.'
-        : 'OCR all editable text blocks on this page into JSON.';
+        ? 'OCR cropped region to JSON.'
+        : 'OCR editable text blocks to JSON.';
 
-    const interaction = await withRetry(() =>
+    // Use ultra-fast gemini-3.5-flash-lite with zero thinking to complete well inside Vercel timeouts
+    const interaction = await withTimeout(
       ai.interactions.create({
-        model: 'gemini-helium',
+        model: 'gemini-3.5-flash-lite',
         system_instruction: systemInstruction,
         input: [
           {
@@ -176,6 +181,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         },
         store: false,
       }),
+      48000,
+      'Scan timed out. Try using Select area on a smaller section of the page.',
     );
 
     const rawText = interaction.output_text?.trim();
@@ -244,6 +251,11 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     });
   } catch (err: any) {
     const status = err?.status || err?.statusCode;
+    const msg = String(err?.message || '');
+    if (msg.toLowerCase().includes('timed out')) {
+      res.status(504).json({ error: msg });
+      return;
+    }
     if (status === 400 || status === 403) {
       res.status(status).json({
         error: 'Detection request was rejected. Please verify your GEMINI_API_KEY in Vercel Environment Variables.',
@@ -256,6 +268,6 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       });
       return;
     }
-    res.status(500).json({ error: err?.message || 'Failed to analyze the PDF page.' });
+    res.status(500).json({ error: msg || 'Failed to analyze the PDF page.' });
   }
 }

@@ -156,7 +156,7 @@ async function startServer() {
 
       const interaction = await withRetry(() =>
         ai.interactions.create({
-          model: 'gemini-helium',
+          model: 'gemini-3.5-flash-lite',
           system_instruction: systemInstruction,
           input: [
             {

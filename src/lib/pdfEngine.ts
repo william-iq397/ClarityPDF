@@ -389,7 +389,7 @@ export async function analyzePageWithAI(
     targetCanvas = cropCanvas;
   }
 
-  const dataUrl = canvasToJpegBase64(targetCanvas, cropNorm ? 900 : 1280, cropNorm ? 0.85 : 0.78);
+  const dataUrl = canvasToJpegBase64(targetCanvas, cropNorm ? 860 : 1024, cropNorm ? 0.82 : 0.72);
   const response = await fetch('/api/analyze-page', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
