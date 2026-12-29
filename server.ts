@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import agentEditHandler from './api/agent-edit.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -265,6 +266,10 @@ async function startServer() {
         error: err?.message || 'Failed to analyze the PDF page.',
       });
     }
+  });
+
+  app.post('/api/agent-edit', async (req, res) => {
+    await agentEditHandler(req, res);
   });
 
   if (isProduction) {

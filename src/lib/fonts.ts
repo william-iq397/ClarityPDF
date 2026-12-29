@@ -4,7 +4,7 @@ export const FONT_OPTIONS: FontOption[] = [
   // Latin Sans
   {
     id: 'dm-sans',
-    label: 'DM Sans (Clean Sans)',
+    label: 'DM Sans (عصري نظيف)',
     cssFamily: '"DM Sans", Arial, Helvetica, sans-serif',
     script: 'both',
     category: 'sans',
@@ -26,7 +26,7 @@ export const FONT_OPTIONS: FontOption[] = [
   // Latin Serif
   {
     id: 'source-serif',
-    label: 'Source Serif (Editorial)',
+    label: 'Source Serif (تحريري)',
     cssFamily: '"Source Serif 4", Georgia, "Times New Roman", serif',
     script: 'latin',
     category: 'serif',
@@ -40,7 +40,7 @@ export const FONT_OPTIONS: FontOption[] = [
   },
   {
     id: 'lora',
-    label: 'Lora (Classic Serif)',
+    label: 'Lora (كلاسيكي)',
     cssFamily: '"Lora", Georgia, serif',
     script: 'latin',
     category: 'serif',
@@ -77,21 +77,21 @@ export const FONT_OPTIONS: FontOption[] = [
   },
   {
     id: 'cairo',
-    label: 'Cairo (Arabic Sans)',
+    label: 'Cairo (عربي عصري)',
     cssFamily: '"Cairo", "Noto Sans Arabic", Arial, sans-serif',
     script: 'arabic',
     category: 'arabic_sans',
   },
   {
     id: 'tajawal',
-    label: 'Tajawal (Light Arabic)',
+    label: 'Tajawal (عربي ناعم)',
     cssFamily: '"Tajawal", "Noto Sans Arabic", Arial, sans-serif',
     script: 'arabic',
     category: 'arabic_sans',
   },
   {
     id: 'readex-pro',
-    label: 'Readex Pro (Display)',
+    label: 'Readex Pro (عناوين)',
     cssFamily: '"Readex Pro", "Cairo", sans-serif',
     script: 'arabic',
     category: 'arabic_display',
@@ -99,7 +99,7 @@ export const FONT_OPTIONS: FontOption[] = [
   // Arabic Traditional / Official Naskh
   {
     id: 'amiri',
-    label: 'Amiri (Official Naskh)',
+    label: 'Amiri (نسخ رسمي)',
     cssFamily: '"Amiri", "Noto Naskh Arabic", "Traditional Arabic", serif',
     script: 'arabic',
     category: 'arabic_naskh',
@@ -146,7 +146,7 @@ export function matchFontByCategory(
     switch (category) {
       case 'arabic_naskh':
       case 'serif':
-        return { fontFamily: 'amiri', fontCategory: 'arabic_naskh' };
+        return { fontFamily: 'noto-naskh-arabic', fontCategory: 'arabic_naskh' };
       case 'arabic_display':
         return { fontFamily: 'readex-pro', fontCategory: 'arabic_display' };
       case 'arabic_sans':

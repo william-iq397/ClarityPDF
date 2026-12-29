@@ -2,7 +2,7 @@
 
 @layer base {
   :root {
-    --font-ui: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-ui: 'IBM Plex Sans Arabic', 'Noto Sans Arabic', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
   }
 

@@ -515,21 +515,25 @@ export function sampleBlockPixels(
 
   if (interiorDiffs.length > 4) {
     interiorDiffs.sort((a, b) => b.dist - a.dist);
-    const coreCount = Math.max(3, Math.floor(interiorDiffs.length * 0.16));
+    // Sample darkest 6% core pixels (avoid gray anti-aliased fringes pulling ink lighter!)
+    const coreCount = Math.max(2, Math.floor(interiorDiffs.length * 0.06));
     const corePixels = interiorDiffs.slice(0, coreCount).map((d) => d.px);
     inkColor = medianRgb(corePixels, inkColor);
 
     const maxDist = interiorDiffs[0].dist;
     const midCount = interiorDiffs.filter((d) => d.dist > maxDist * 0.25 && d.dist < maxDist * 0.72).length;
     const fringeRatio = midCount / interiorDiffs.length;
-    if (isPhotoOrScan && fringeRatio > 0.36) {
-      estimatedBlurPx = clamp((fringeRatio - 0.32) * 1.15, 0.15, 0.75);
-    } else if (fringeRatio > 0.45 && grainStdDev > 1.8) {
-      estimatedBlurPx = clamp((fringeRatio - 0.4) * 1.0, 0.1, 0.6);
+    // Keep blur gentle so strokes retain a crisp dark core matching the original scan
+    if (isPhotoOrScan && fringeRatio > 0.38) {
+      estimatedBlurPx = clamp((fringeRatio - 0.35) * 0.65, 0.08, 0.36);
+    } else if (fringeRatio > 0.48 && grainStdDev > 2.0) {
+      estimatedBlurPx = clamp((fringeRatio - 0.45) * 0.55, 0.06, 0.28);
     }
 
-    if (bgLum > 140 && maxDist < 165) {
-      inkOpacity = clamp(0.72 + (maxDist / 165) * 0.28, 0.72, 1);
+    if (bgLum > 140 && maxDist < 135) {
+      inkOpacity = clamp(0.8 + (maxDist / 135) * 0.2, 0.8, 1);
+    } else {
+      inkOpacity = 1;
     }
   }
 
@@ -582,6 +586,7 @@ function inpaintInkWithRealPaperTexture(
   patchHBase: number,
   metrics: SampledRegionMetrics,
   angleDeg: number,
+  padPx: { top: number; right: number; bottom: number; left: number },
 ): HTMLCanvasElement {
   const pw = Math.max(4, Math.ceil(patchWBase));
   const ph = Math.max(4, Math.ceil(patchHBase));
@@ -610,10 +615,12 @@ function inpaintInkWithRealPaperTexture(
   const darkOnLight = bgLum > 110;
 
   // Rotated-line corridor mask: protects corners outside a sloped line from touching neighboring lines
+  // Widens automatically when the user explicitly adds top/bottom cut margin.
   const rad = (-angleDeg * Math.PI) / 180;
   const sinA = Math.sin(rad);
   const cosA = Math.cos(rad);
-  const halfLineH = Math.max(4, metrics.originalInkHeightPx * 0.58 + 2);
+  const extraVertPad = Math.max(padPx.top, padPx.bottom);
+  const halfLineH = Math.max(4, metrics.originalInkHeightPx * 0.58 + 2) + extraVertPad;
   const cx = pw / 2;
   const cy = ph / 2;
   const inRotatedBand = (x: number, y: number): boolean => {
@@ -680,8 +687,8 @@ function inpaintInkWithRealPaperTexture(
   };
 
   for (let x = 0; x < pw; x++) {
-    tryProtectBorderComponent(x, 0, true);
-    tryProtectBorderComponent(x, ph - 1, false);
+    if (padPx.top <= 0.5) tryProtectBorderComponent(x, 0, true);
+    if (padPx.bottom <= 0.5) tryProtectBorderComponent(x, ph - 1, false);
   }
 
   // Dilate remaining target ink mask tightly (1-2px) ONLY inside the rotated band & never over protected pixels!
@@ -862,12 +869,17 @@ export function renderEditedBlockPatch(
 
   const metrics = sampleBlockPixels(pageCanvas, block.box, block.bgColorHint);
 
-  // ZERO artificial erasing padding so neighboring lines above/below (like "No : 31015382") are never shaved!
-  const erasePadX = 0;
-  const erasePadY = 0;
+  // Strict user-controlled cut margins outside the selected box (default 0 on every side)
+  const pad = block.erasePad ?? { top: 0, right: 0, bottom: 0, left: 0 };
+  const padLeftPx = Math.max(0, pad.left * ptToBasePx);
+  const padRightPx = Math.max(0, pad.right * ptToBasePx);
+  const padTopPx = Math.max(0, pad.top * ptToBasePx);
+  const padBottomPx = Math.max(0, pad.bottom * ptToBasePx);
 
   const effectiveAngle =
-    Math.abs(block.style.rotationDeg) > 0.25 ? block.style.rotationDeg : metrics.detectedAngleDeg;
+    block.userRotated || Math.abs(block.style.rotationDeg) > 0.25
+      ? block.style.rotationDeg
+      : metrics.detectedAngleDeg;
 
   const cssFamily = getFontCssFamily(block.style.fontFamily);
   const fontSpec = (px: number) =>
@@ -877,16 +889,16 @@ export function renderEditedBlockPatch(
   const fontSizeBasePx = Math.max(4, block.style.fontSizePt * ptToBasePx);
   const lines = block.text.split(/\r?\n/);
 
-  const patchLeftBase = clamp(block.box.x * cw - erasePadX, 0, cw - 6);
-  const patchTopBase = clamp(block.box.y * ch - erasePadY, 0, ch - 6);
-  const patchWBase = clamp(baseW + erasePadX * 2, 8, cw - patchLeftBase);
+  const patchLeftBase = clamp(block.box.x * cw - padLeftPx, 0, cw - 6);
+  const patchTopBase = clamp(block.box.y * ch - padTopPx, 0, ch - 6);
+  const patchWBase = clamp(baseW + padLeftPx + padRightPx, 8, cw - patchLeftBase);
   const patchHBase = clamp(
-    baseH + erasePadY * 2 + (lines.length > 1 ? (lines.length - 1) * fontSizeBasePx * block.style.lineHeight : 0),
+    baseH + padTopPx + padBottomPx + (lines.length > 1 ? (lines.length - 1) * fontSizeBasePx * block.style.lineHeight : 0),
     8,
     ch - patchTopBase,
   );
 
-  // 1. REAL-PAPER-TEXTURE INPAINTING at native canvas resolution (zero padding + rotated-band neighbor protection)
+  // 1. REAL-PAPER-TEXTURE INPAINTING at native canvas resolution using exact user cut margins
   let bgBaseCanvas: HTMLCanvasElement;
   if (block.eraseBackground) {
     bgBaseCanvas = inpaintInkWithRealPaperTexture(
@@ -897,6 +909,7 @@ export function renderEditedBlockPatch(
       patchHBase,
       metrics,
       effectiveAngle,
+      { top: padTopPx, right: padRightPx, bottom: padBottomPx, left: padLeftPx },
     );
   } else {
     bgBaseCanvas = document.createElement('canvas');
@@ -1000,36 +1013,30 @@ export function renderEditedBlockPatch(
   }
   tctx.restore();
 
-  // 3. Match authentic camera/scan JPEG light ringing halo on photographed colored paper!
-  if (metrics.isPhotoOrScan && metrics.estimatedHaloStrength > 0.08 && block.style.grainStrength > 0.1) {
-    ctx.save();
-    ctx.globalAlpha = clamp(metrics.estimatedHaloStrength * 0.28, 0.04, 0.22);
-    ctx.filter = 'blur(0.7px)';
-    ctx.drawImage(textLayer, 0, -0.4);
-    ctx.restore();
-    // Draw a subtle bright-tinted halo silhouette behind the stroke to match JPEG sharpening ring
+  // 3. Match subtle camera JPEG bright halo ONLY (without thickening the dark stroke core!)
+  if (metrics.isPhotoOrScan && metrics.estimatedHaloStrength > 0.12 && block.style.grainStrength > 0.15) {
     const haloCanvas = document.createElement('canvas');
     haloCanvas.width = outW;
     haloCanvas.height = outH;
     const hctx = haloCanvas.getContext('2d')!;
     hctx.drawImage(textLayer, 0, 0);
     hctx.globalCompositeOperation = 'source-in';
-    const hr = clamp(metrics.avgBg.r + 36, 0, 255);
-    const hg = clamp(metrics.avgBg.g + 36, 0, 255);
-    const hb = clamp(metrics.avgBg.b + 36, 0, 255);
+    const hr = clamp(metrics.avgBg.r + 32, 0, 255);
+    const hg = clamp(metrics.avgBg.g + 32, 0, 255);
+    const hb = clamp(metrics.avgBg.b + 32, 0, 255);
     hctx.fillStyle = `rgb(${Math.round(hr)},${Math.round(hg)},${Math.round(hb)})`;
     hctx.fillRect(0, 0, outW, outH);
     ctx.save();
-    ctx.globalAlpha = clamp(metrics.estimatedHaloStrength * 0.55, 0.12, 0.45);
-    ctx.filter = 'blur(1.1px)';
+    ctx.globalAlpha = clamp(metrics.estimatedHaloStrength * 0.42, 0.1, 0.32);
+    ctx.filter = 'blur(0.9px)';
     ctx.drawImage(haloCanvas, 0, 0);
     ctx.restore();
   }
 
-  // 4. Composite text with measured scan optical softness blur
+  // 4. Composite text with measured subtle optical softness (preserving crisp dark inner stroke)
   ctx.save();
   if (block.style.blurPx > 0.04) {
-    ctx.filter = `blur(${(block.style.blurPx * renderScale * 0.65).toFixed(2)}px)`;
+    ctx.filter = `blur(${(block.style.blurPx * renderScale * 0.5).toFixed(2)}px)`;
   }
   ctx.drawImage(textLayer, 0, 0);
   ctx.restore();
@@ -1081,3 +1088,62 @@ export function calibrateExactFontSizePt(
   const pt = (targetFontPx / Math.max(1, pageCanvasHeight)) * pageHeightPt;
   return Math.max(5.5, Math.min(120, Number(pt.toFixed(1))));
 }
+
+/**
+ * Captures zoomed BEFORE (original unmodified) and AFTER (current live edited) context crops
+ * around a block so the AI visual agent can directly compare stroke thickness, shape,
+ * darkness, tilt, spacing, and alignment against neighboring original words.
+ */
+export function captureBeforeAfterCrops(
+  pageCanvas: HTMLCanvasElement,
+  block: TextBlock,
+  pageHeightPt: number,
+): { beforeDataUrl: string; afterDataUrl: string } {
+  const cw = pageCanvas.width;
+  const ch = pageCanvas.height;
+  const padX = Math.max(24, Math.round(block.box.h * ch * 1.4));
+  const padY = Math.max(18, Math.round(block.box.h * ch * 0.85));
+
+  const sx = clamp(Math.floor(block.box.x * cw) - padX, 0, cw - 10);
+  const sy = clamp(Math.floor(block.box.y * ch) - padY, 0, ch - 10);
+  const ex = clamp(Math.ceil((block.box.x + block.box.w) * cw) + padX, sx + 10, cw);
+  const ey = clamp(Math.ceil((block.box.y + block.box.h) * ch) + padY, sy + 10, ch);
+  const sw = ex - sx;
+  const sh = ey - sy;
+
+  // Upscale tiny crops gently so the vision model can inspect fine stroke shapes clearly
+  const scale = Math.min(3, Math.max(1, 560 / Math.max(sw, sh)));
+  const outW = Math.max(16, Math.round(sw * scale));
+  const outH = Math.max(16, Math.round(sh * scale));
+
+  const beforeCanvas = document.createElement('canvas');
+  beforeCanvas.width = outW;
+  beforeCanvas.height = outH;
+  beforeCanvas.getContext('2d')!.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  // Composite live edited patch onto a temp copy of pageCanvas
+  const composite = document.createElement('canvas');
+  composite.width = cw;
+  composite.height = ch;
+  const cctx = composite.getContext('2d')!;
+  cctx.drawImage(pageCanvas, 0, 0);
+  const patch = renderEditedBlockPatch(pageCanvas, block, pageHeightPt, 1.5);
+  cctx.drawImage(
+    patch.canvas,
+    patch.normX * cw,
+    patch.normY * ch,
+    patch.normW * cw,
+    patch.normH * ch,
+  );
+
+  const afterCanvas = document.createElement('canvas');
+  afterCanvas.width = outW;
+  afterCanvas.height = outH;
+  afterCanvas.getContext('2d')!.drawImage(composite, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  return {
+    beforeDataUrl: beforeCanvas.toDataURL('image/jpeg', 0.88),
+    afterDataUrl: afterCanvas.toDataURL('image/jpeg', 0.88),
+  };
+}
+

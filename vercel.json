@@ -2,6 +2,9 @@
   "functions": {
     "api/analyze-page.ts": {
       "maxDuration": 60
+    },
+    "api/agent-edit.ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

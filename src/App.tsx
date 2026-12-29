@@ -15,6 +15,8 @@ import {
   AlertCircle,
   Check,
   X,
+  PanelLeft,
+  PanelRight,
 } from 'lucide-react';
 import type { BoundingBoxNorm, PageState, TextBlock } from './types/pdf';
 import {
@@ -28,9 +30,10 @@ import {
   type LoadedPdfSession,
 } from './lib/pdfEngine';
 import { ensureFontLoaded } from './lib/fonts';
-import { sampleBlockPixels } from './lib/imageForensics';
+import { captureBeforeAfterCrops, sampleBlockPixels } from './lib/imageForensics';
 import { UploadScreen } from './components/UploadScreen';
 import { InspectorPanel } from './components/InspectorPanel';
+import { AgentChatPanel, type AgentMessage } from './components/AgentChatPanel';
 import { PdfCanvasView, type InteractionTool } from './components/PdfCanvasView';
 
 function clonePages(pages: PageState[]): PageState[] {
@@ -39,6 +42,7 @@ function clonePages(pages: PageState[]): PageState[] {
     blocks: p.blocks.map((b) => ({
       ...b,
       box: { ...b.box },
+      erasePad: b.erasePad ? { ...b.erasePad } : undefined,
       style: { ...b.style },
       originalStyle: { ...b.originalStyle },
     })),
@@ -49,6 +53,7 @@ export default function App() {
   const openInputRef = useRef<HTMLInputElement>(null);
   const sessionRef = useRef<LoadedPdfSession | null>(null);
   const viewportWrapRef = useRef<HTMLDivElement>(null);
+  const transformSnapshotRef = useRef<PageState[] | null>(null);
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [pages, setPages] = useState<PageState[]>([]);
@@ -68,6 +73,14 @@ export default function App() {
   const [historyPast, setHistoryPast] = useState<PageState[][]>([]);
   const [historyFuture, setHistoryFuture] = useState<PageState[][]>([]);
 
+  const [leftOpen, setLeftOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
+  const [rightOpen, setRightOpen] = useState(true);
+  const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
+  const [isAgentBusy, setIsAgentBusy] = useState(false);
+  const [showCutMarginOutline, setShowCutMarginOutline] = useState(false);
+
   // Preload key Arabic + Latin fonts quietly on mount for crisp immediate rendering
   useEffect(() => {
     void Promise.all([
@@ -76,6 +89,8 @@ export default function App() {
       ensureFontLoaded('times-serif', 400),
       ensureFontLoaded('noto-sans-arabic', 400),
       ensureFontLoaded('noto-sans-arabic', 700),
+      ensureFontLoaded('noto-naskh-arabic', 400),
+      ensureFontLoaded('noto-naskh-arabic', 500),
       ensureFontLoaded('amiri', 400),
     ]);
   }, []);
@@ -100,13 +115,18 @@ export default function App() {
     [pages],
   );
 
-  const fitPageToViewport = useCallback((pageWpt: number) => {
-    const availW = window.innerWidth - (pages.length > 1 ? 112 : 0) - 292 - 72;
-    if (availW > 200 && pageWpt > 0) {
-      const ideal = availW / (pageWpt * 1.333);
-      setZoom(Number(Math.max(0.45, Math.min(1.5, ideal)).toFixed(2)));
-    }
-  }, [pages.length]);
+  const fitPageToViewport = useCallback(
+    (pageWpt: number) => {
+      const sideW =
+        (pages.length > 1 ? 104 : 0) + (leftOpen ? 300 : 0) + (rightOpen ? 292 : 0) + 72;
+      const availW = window.innerWidth - sideW;
+      if (availW > 200 && pageWpt > 0) {
+        const ideal = availW / (pageWpt * 1.333);
+        setZoom(Number(Math.max(0.45, Math.min(1.5, ideal)).toFixed(2)));
+      }
+    },
+    [pages.length, leftOpen, rightOpen],
+  );
 
   const ensurePageRendered = useCallback(
     async (pageIdx: number, session: LoadedPdfSession) => {
@@ -143,6 +163,8 @@ export default function App() {
       setSelectedBlockId(null);
       setHistoryPast([]);
       setHistoryFuture([]);
+      setAgentMessages([]);
+      setIsAgentBusy(false);
       setTool('select');
 
       try {
@@ -176,7 +198,9 @@ export default function App() {
         setCurrentPageIndex(0);
 
         const first = initialPages[0];
-        const availW = window.innerWidth - (session.pageCount > 1 ? 112 : 0) - 292 - 72;
+        const sideW =
+          (session.pageCount > 1 ? 104 : 0) + (leftOpen ? 300 : 0) + (rightOpen ? 292 : 0) + 72;
+        const availW = window.innerWidth - sideW;
         if (availW > 200 && first.widthPt > 0) {
           const ideal = availW / (first.widthPt * 1.333);
           setZoom(Number(Math.max(0.45, Math.min(1.35, ideal)).toFixed(2)));
@@ -208,14 +232,14 @@ export default function App() {
       } catch (err: any) {
         setErrorBanner(
           err?.message?.includes('password')
-            ? 'This PDF is password-protected. Please unlock it first.'
-            : 'Could not open this PDF file. Please try another PDF.',
+            ? 'هذا الملف محمي بكلمة مرور. يرجى إزالة الحماية أولاً.'
+            : 'تعذر فتح ملف PDF هذا. يرجى تجربة ملف آخر.',
         );
       } finally {
         setIsLoadingFile(false);
       }
     },
-    [ensurePageRendered],
+    [ensurePageRendered, leftOpen, rightOpen],
   );
 
   // Render switched page immediately without starting a scan
@@ -293,9 +317,9 @@ export default function App() {
             : p,
         ),
       );
-      showToast(`Found ${nextBlocks.length} editable text areas`);
+      showToast(`تم اكتشاف ${nextBlocks.length} نص قابل للتعديل`);
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Page scan failed.');
+      setErrorBanner(err?.message || 'فشل مسح الصفحة.');
     } finally {
       setIsAnalyzingPage(false);
     }
@@ -326,7 +350,7 @@ export default function App() {
             ),
           );
           setSelectedBlockId(result.blocks[0].id);
-          showToast('Extracted selected area');
+          showToast('تم استخراج المنطقة المحددة');
         } else {
           // Empty spot: let user type new text seamlessly matching the local background/ink
           const sampled = sampleBlockPixels(canvas, box);
@@ -385,10 +409,10 @@ export default function App() {
             ),
           );
           setSelectedBlockId(manualId);
-          showToast('Added text area');
+          showToast('تمت إضافة مساحة نصية');
         }
       } catch (err: any) {
-        setErrorBanner(err?.message || 'Could not detect text in the selected box.');
+        setErrorBanner(err?.message || 'تعذر قراءة النص داخل المربع المحدد.');
       } finally {
         setIsAnalyzingRegion(false);
       }
@@ -416,6 +440,19 @@ export default function App() {
     [currentPageIndex, pages],
   );
 
+  const handleTransformStart = useCallback(() => {
+    transformSnapshotRef.current = clonePages(pages);
+  }, [pages]);
+
+  const handleTransformEnd = useCallback((didChange: boolean) => {
+    const snap = transformSnapshotRef.current;
+    transformSnapshotRef.current = null;
+    if (didChange && snap) {
+      setHistoryPast((past) => [...past.slice(-24), snap]);
+      setHistoryFuture([]);
+    }
+  }, []);
+
   const handleResetBlock = useCallback(
     (id: string) => {
       handleUpdateBlock(
@@ -425,6 +462,8 @@ export default function App() {
           text: b.originalText,
           offsetXPt: 0,
           offsetYPt: 0,
+          erasePad: { top: 0, right: 0, bottom: 0, left: 0 },
+          userRotated: false,
           style: { ...b.originalStyle },
           isCustomFit: false,
           fitMode: 'auto',
@@ -475,7 +514,7 @@ export default function App() {
           (b) => ({ ...b, style: { ...b.style, color: hex } }),
           true,
         );
-        showToast(`Sampled ink color ${hex}`);
+        showToast(`تم التقاط لون الحبر ${hex}`);
       }
       setTool('select');
     },
@@ -491,13 +530,263 @@ export default function App() {
     try {
       const pdfBytes = await exportEditedPdf(session, pages);
       triggerPdfDownload(pdfBytes, session.fileName);
-      showToast('Edited PDF downloaded');
+      showToast('تم تنزيل ملف PDF المعدّل');
     } catch (err: any) {
-      setErrorBanner(err?.message || 'Failed to export the edited PDF.');
+      setErrorBanner(err?.message || 'فشل تصدير ملف PDF المعدّل.');
     } finally {
       setIsExporting(false);
     }
   }, [pages, showToast]);
+
+  const sendToAgent = useCallback(
+    async ({
+      message,
+      audioBase64,
+      audioMimeType,
+      forceCompare = false,
+    }: {
+      message?: string;
+      audioBase64?: string;
+      audioMimeType?: string;
+      forceCompare?: boolean;
+    }) => {
+      if (!currentPage || isAgentBusy) return;
+
+      const isVoice = Boolean(audioBase64 && audioMimeType);
+      const userMsgId = `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setAgentMessages((prev) => [
+        ...prev,
+        {
+          id: userMsgId,
+          role: 'user',
+          text: isVoice ? 'جارٍ تفريغ الرسالة الصوتية…' : (message ?? '').trim(),
+          isVoice,
+        },
+      ]);
+      setIsAgentBusy(true);
+
+      let beforeThumb: string | undefined;
+      let afterThumb: string | undefined;
+
+      try {
+        const shouldCaptureCrops =
+          Boolean(selectedBlock && currentBaseCanvas) &&
+          (forceCompare || (selectedBlock ? isBlockModified(selectedBlock) : false));
+
+        if (shouldCaptureCrops && selectedBlock && currentBaseCanvas) {
+          const crops = captureBeforeAfterCrops(
+            currentBaseCanvas,
+            selectedBlock,
+            currentPage.heightPt,
+          );
+          beforeThumb = crops.beforeDataUrl;
+          afterThumb = crops.afterDataUrl;
+        }
+
+        const compactBlocks = currentPage.blocks.map((b) => ({
+          id: b.id,
+          text: b.text,
+          originalText: b.originalText,
+          style: {
+            fontFamily: b.style.fontFamily,
+            fontSizePt: b.style.fontSizePt,
+            fontWeight: b.style.fontWeight,
+            italic: b.style.italic,
+            color: b.style.color,
+            align: b.style.align,
+            direction: b.style.direction,
+            letterSpacingPt: b.style.letterSpacingPt,
+            rotationDeg: b.style.rotationDeg,
+            opacity: b.style.opacity,
+            blurPx: b.style.blurPx,
+            grainStrength: b.style.grainStrength,
+          },
+          offsetXPt: b.offsetXPt,
+          offsetYPt: b.offsetYPt,
+          fitMode: b.fitMode,
+        }));
+
+        const selectedPayload = selectedBlock
+          ? compactBlocks.find((b) => b.id === selectedBlock.id) ?? null
+          : null;
+
+        const resp = await fetch('/api/agent-edit', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            audioBase64,
+            audioMimeType,
+            selectedBlock: selectedPayload,
+            pageBlocks: compactBlocks,
+            beforeImageBase64: beforeThumb,
+            afterImageBase64: afterThumb,
+          }),
+        });
+
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(data?.error || 'فشل طلب المساعد الذكي.');
+        }
+
+        if (isVoice && typeof data.transcript === 'string' && data.transcript.trim()) {
+          setAgentMessages((prev) =>
+            prev.map((m) => (m.id === userMsgId ? { ...m, text: data.transcript.trim() } : m)),
+          );
+        }
+
+        const resolvedTargetId: string | undefined =
+          (typeof data.targetBlockId === 'string' &&
+            currentPage.blocks.some((b) => b.id === data.targetBlockId) &&
+            data.targetBlockId) ||
+          selectedBlock?.id;
+
+        let appliedSummary: string | undefined;
+
+        if (resolvedTargetId && (data.revert || (data.changes && typeof data.changes === 'object'))) {
+          const targetBlock = currentPage.blocks.find((b) => b.id === resolvedTargetId);
+
+          if (data.revert && targetBlock) {
+            setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
+            setHistoryFuture([]);
+            setPages((prev) =>
+              prev.map((p) =>
+                p.pageIndex === currentPageIndex
+                  ? {
+                      ...p,
+                      blocks: p.blocks.map((b) =>
+                        b.id === resolvedTargetId
+                          ? {
+                              ...b,
+                              text: b.originalText,
+                              offsetXPt: 0,
+                              offsetYPt: 0,
+                              style: { ...b.originalStyle },
+                              isCustomFit: false,
+                              fitMode: 'auto',
+                            }
+                          : b,
+                      ),
+                    }
+                  : p,
+              ),
+            );
+            appliedSummary = 'تمت استعادة الأصل';
+          } else if (targetBlock && data.changes) {
+            const c = data.changes as Record<string, any>;
+            const nextFont = typeof c.fontFamily === 'string' ? c.fontFamily : targetBlock.style.fontFamily;
+            const nextWeight = typeof c.fontWeight === 'number' ? c.fontWeight : targetBlock.style.fontWeight;
+            const nextItalic = typeof c.italic === 'boolean' ? c.italic : targetBlock.style.italic;
+
+            if (c.fontFamily !== undefined || c.fontWeight !== undefined || c.italic !== undefined) {
+              await ensureFontLoaded(nextFont, nextWeight, nextItalic);
+            }
+
+            setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
+            setHistoryFuture([]);
+            setPages((prev) =>
+              prev.map((p) =>
+                p.pageIndex === currentPageIndex
+                  ? {
+                      ...p,
+                      blocks: p.blocks.map((b) => {
+                        if (b.id !== resolvedTargetId) return b;
+                        const nextStyle = {
+                          ...b.style,
+                          ...(c.fontFamily !== undefined ? { fontFamily: c.fontFamily } : {}),
+                          ...(c.fontSizePt !== undefined ? { fontSizePt: c.fontSizePt } : {}),
+                          ...(c.fontWeight !== undefined ? { fontWeight: c.fontWeight } : {}),
+                          ...(c.italic !== undefined ? { italic: c.italic } : {}),
+                          ...(c.color !== undefined ? { color: c.color } : {}),
+                          ...(c.align !== undefined ? { align: c.align } : {}),
+                          ...(c.direction !== undefined ? { direction: c.direction } : {}),
+                          ...(c.letterSpacingPt !== undefined ? { letterSpacingPt: c.letterSpacingPt } : {}),
+                          ...(c.rotationDeg !== undefined ? { rotationDeg: c.rotationDeg } : {}),
+                          ...(c.opacity !== undefined ? { opacity: c.opacity } : {}),
+                          ...(c.blurPx !== undefined ? { blurPx: c.blurPx } : {}),
+                          ...(c.grainStrength !== undefined ? { grainStrength: c.grainStrength } : {}),
+                        };
+                        return {
+                          ...b,
+                          ...(c.text !== undefined ? { text: c.text } : {}),
+                          ...(c.offsetXPt !== undefined ? { offsetXPt: c.offsetXPt } : {}),
+                          ...(c.offsetYPt !== undefined ? { offsetYPt: c.offsetYPt } : {}),
+                          ...(c.fitMode !== undefined ? { fitMode: c.fitMode } : {}),
+                          isCustomFit: c.direction !== undefined ? true : b.isCustomFit,
+                          style: nextStyle,
+                        };
+                      }),
+                    }
+                  : p,
+              ),
+            );
+
+            const parts: string[] = [];
+            if (c.text !== undefined) parts.push(`النص: ${c.text}`);
+            if (c.fontFamily !== undefined) parts.push(`الخط: ${c.fontFamily}`);
+            if (c.fontWeight !== undefined) parts.push(`السُمك: ${c.fontWeight}`);
+            if (c.fontSizePt !== undefined) parts.push(`الحجم: ${c.fontSizePt}pt`);
+            if (c.color !== undefined) parts.push(`اللون: ${c.color}`);
+            if (c.letterSpacingPt !== undefined) parts.push(`التباعد: ${c.letterSpacingPt}pt`);
+            if (c.rotationDeg !== undefined) parts.push(`الميل: ${c.rotationDeg}°`);
+            if (c.opacity !== undefined) parts.push(`الكثافة: ${Math.round(c.opacity * 100)}%`);
+            if (c.blurPx !== undefined) parts.push(`النعومة: ${c.blurPx}px`);
+            if (c.grainStrength !== undefined) parts.push(`الملمس: ${Math.round(c.grainStrength * 100)}%`);
+            if (c.offsetXPt !== undefined || c.offsetYPt !== undefined) {
+              parts.push(`الإزاحة: ${c.offsetXPt ?? targetBlock.offsetXPt}, ${c.offsetYPt ?? targetBlock.offsetYPt}pt`);
+            }
+            if (parts.length > 0) appliedSummary = parts.join(' · ');
+          }
+
+          if (resolvedTargetId !== selectedBlockId) {
+            setSelectedBlockId(resolvedTargetId);
+          }
+        }
+
+        setAgentMessages((prev) => [
+          ...prev,
+          {
+            id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            role: 'assistant',
+            text: data.reply || 'تم التحديث.',
+            beforeThumb,
+            afterThumb,
+            appliedSummary,
+          },
+        ]);
+      } catch (err: any) {
+        if (isVoice) {
+          setAgentMessages((prev) =>
+            prev.map((m) =>
+              m.id === userMsgId && m.text === 'جارٍ تفريغ الرسالة الصوتية…'
+                ? { ...m, text: 'رسالة صوتية' }
+                : m,
+            ),
+          );
+        }
+        setAgentMessages((prev) => [
+          ...prev,
+          {
+            id: `e_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            role: 'assistant',
+            text: err?.message || 'تعذر تنفيذ التعديل. يرجى المحاولة مرة أخرى.',
+            error: true,
+          },
+        ]);
+      } finally {
+        setIsAgentBusy(false);
+      }
+    },
+    [currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId],
+  );
+
+  const handleAutoMatch = useCallback(() => {
+    void sendToAgent({
+      message:
+        'قارن صورتي قبل (الأصل) وبعد (التعديل الحالي) بدقة، وعدّل نوع الخط والسُمك والحجم ولون الحبر والكثافة والتباعد وزاوية الميل والنعومة والملمس والإزاحة ليتطابق التعديل مع المستند الأصلي بأقصى درجة ممكنة.',
+      forceCompare: true,
+    });
+  }, [sendToAgent]);
 
   // Keyboard shortcuts: Undo/Redo & Escape
   useEffect(() => {
@@ -563,52 +852,94 @@ export default function App() {
       />
 
       {/* Minimal Top Bar */}
-      <header className="h-14 px-5 border-b border-[#e2e5ea] bg-white flex items-center justify-between gap-6 shrink-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <span className="text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
+      <header dir="rtl" className="h-14 px-4 border-b border-[#e2e5ea] bg-white flex items-center justify-between gap-4 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          {!rightOpen && (
+            <button
+              onClick={() => setRightOpen(true)}
+              title="إظهار المحرر اليدوي"
+              className="h-8 px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <PanelRight className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">المحرر</span>
+            </button>
+          )}
+          <span dir="ltr" className="text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
             ClarityPDF
           </span>
-          <span className="text-[#d1d5db]" aria-hidden="true">
+          <span className="text-[#d1d5db] hidden sm:inline" aria-hidden="true">
             /
           </span>
-          <span className="text-sm font-medium text-[#374151] truncate max-w-[320px]" title={fileName}>
+          <span
+            dir="auto"
+            className="hidden sm:inline text-sm font-medium text-[#374151] truncate max-w-[260px]"
+            title={fileName}
+          >
             {fileName}
           </span>
-          <span className="hidden sm:inline text-xs text-[#9ca3af] whitespace-nowrap shrink-0 font-mono-tabular">
-            · {pages.length} {pages.length === 1 ? 'page' : 'pages'}
+          <span className="hidden md:inline text-xs text-[#9ca3af] whitespace-nowrap shrink-0">
+            · {pages.length} {pages.length === 1 ? 'صفحة' : pages.length <= 10 ? 'صفحات' : 'صفحة'}
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={() => openInputRef.current?.click()}
-            className="h-9 px-3.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-9 px-3 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            Open PDF
+            <span className="hidden sm:inline">فتح PDF</span>
           </button>
 
           <button
             onClick={handleDownloadPdf}
             disabled={isExporting}
-            className="h-9 px-4 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1f2937] disabled:opacity-60 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-9 px-3.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1f2937] disabled:opacity-60 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             {isExporting ? (
               <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            {totalEditedCount > 0 ? `Download PDF (${totalEditedCount})` : 'Download PDF'}
+            <span>{totalEditedCount > 0 ? `تنزيل PDF (${totalEditedCount})` : 'تنزيل PDF'}</span>
           </button>
+
+          {!leftOpen && (
+            <button
+              onClick={() => setLeftOpen(true)}
+              title="إظهار المساعد الذكي"
+              className="h-9 px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            >
+              <PanelLeft className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">المساعد</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Main Workspace */}
-      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+      {/* Main Workspace (physical LTR ordering keeps AI Assistant on the left & Manual Editor on the right) */}
+      <div dir="ltr" className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Collapsible Left AI Assistant Chat Panel */}
+        {leftOpen && (
+          <AgentChatPanel
+            messages={agentMessages}
+            selectedBlock={selectedBlock}
+            isBusy={isAgentBusy}
+            hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
+            onSendText={(text) => void sendToAgent({ message: text })}
+            onSendVoice={(audioBase64, audioMimeType) =>
+              void sendToAgent({ audioBase64, audioMimeType })
+            }
+            onAutoMatch={handleAutoMatch}
+            onCollapse={() => setLeftOpen(false)}
+          />
+        )}
+
         {/* Optional Thumbnail Rail (only shown for multi-page PDFs) */}
         {pages.length > 1 && (
           <nav
-            aria-label="PDF pages"
+            dir="rtl"
+            aria-label="صفحات PDF"
             className="w-[104px] shrink-0 border-r border-[#e2e5ea] bg-white overflow-y-auto p-3 space-y-2.5 hidden sm:block"
           >
             {pages.map((p) => {
@@ -630,7 +961,7 @@ export default function App() {
                     {p.thumbnailUrl ? (
                       <img
                         src={p.thumbnailUrl}
-                        alt={`Page ${p.pageIndex + 1}`}
+                        alt={`صفحة ${p.pageIndex + 1}`}
                         className="w-full h-full object-contain bg-white"
                       />
                     ) : (
@@ -656,7 +987,7 @@ export default function App() {
         {/* Central PDF Viewport */}
         <div ref={viewportWrapRef} className="flex-1 flex flex-col min-w-0 relative">
           {errorBanner && (
-            <div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700 shrink-0">
+            <div dir="rtl" className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span className="truncate">{errorBanner}</span>
@@ -664,7 +995,7 @@ export default function App() {
               <button
                 onClick={() => setErrorBanner(null)}
                 className="p-0.5 hover:bg-red-100 rounded"
-                aria-label="Dismiss error"
+                aria-label="إغلاق التنبيه"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -680,35 +1011,42 @@ export default function App() {
               tool={tool}
               compareOriginal={compareOriginal}
               isAnalyzingRegion={isAnalyzingRegion}
+              showCutMarginOutline={showCutMarginOutline}
               onSelectBlock={setSelectedBlockId}
+              onUpdateBlock={handleUpdateBlock}
+              onTransformStart={handleTransformStart}
+              onTransformEnd={handleTransformEnd}
               onDrawRegionComplete={handleDrawRegionComplete}
               onSampleColor={handleSampleColor}
             />
           )}
 
           {/* Compact Floating Bottom Toolbar */}
-          <div className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#dce1e8] shadow-[0_8px_24px_-6px_rgba(15,23,42,0.16)] max-w-[95%]">
+          <div
+            dir="rtl"
+            className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#dce1e8] shadow-[0_8px_24px_-6px_rgba(15,23,42,0.16)] max-w-[95%]"
+          >
             {/* Page Nav */}
             {pages.length > 1 && (
               <>
                 <button
                   onClick={() => void handleSelectPage(currentPageIndex - 1)}
                   disabled={currentPageIndex === 0}
-                  title="Previous page"
+                  title="الصفحة السابقة"
                   className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronRight className="w-4 h-4" />
                 </button>
-                <span className="px-1.5 text-xs font-mono-tabular text-[#374151] whitespace-nowrap">
+                <span dir="ltr" className="px-1.5 text-xs font-mono-tabular text-[#374151] whitespace-nowrap">
                   {currentPageIndex + 1} / {pages.length}
                 </span>
                 <button
                   onClick={() => void handleSelectPage(currentPageIndex + 1)}
                   disabled={currentPageIndex >= pages.length - 1}
-                  title="Next page"
+                  title="الصفحة التالية"
                   className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronLeft className="w-4 h-4" />
                 </button>
                 <div className="w-px h-5 bg-[#e5e7eb] mx-1" />
               </>
@@ -717,21 +1055,21 @@ export default function App() {
             {/* Zoom */}
             <button
               onClick={() => setZoom((z) => Number(Math.max(0.4, z - 0.15).toFixed(2)))}
-              title="Zoom out"
+              title="تصغير"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6]"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => currentPage && fitPageToViewport(currentPage.widthPt)}
-              title="Fit page width"
+              title="ملاءمة عرض الصفحة"
               className="px-1.5 h-8 rounded-lg text-xs font-mono-tabular text-[#374151] hover:bg-[#f3f4f6] whitespace-nowrap"
             >
               {Math.round(zoom * 100)}%
             </button>
             <button
               onClick={() => setZoom((z) => Number(Math.min(2.6, z + 0.15).toFixed(2)))}
-              title="Zoom in"
+              title="تكبير"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6]"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -742,7 +1080,7 @@ export default function App() {
             {/* Tools */}
             <button
               onClick={() => setTool('select')}
-              title="Select & edit text"
+              title="تحديد وتعديل النص"
               className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tool === 'select'
                   ? 'bg-[#eef2ff] text-[#2563eb]'
@@ -750,12 +1088,12 @@ export default function App() {
               }`}
             >
               <MousePointer2 className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Edit</span>
+              <span className="hidden md:inline">تحرير</span>
             </button>
 
             <button
               onClick={() => setTool((t) => (t === 'draw-ocr' ? 'select' : 'draw-ocr'))}
-              title="Draw a tight box around any missed text, number, or photo area"
+              title="ارسم مربعاً محكماً حول أي نص أو رقم أو منطقة فاتت المسح"
               className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tool === 'draw-ocr'
                   ? 'bg-[#2563eb] text-white'
@@ -763,13 +1101,13 @@ export default function App() {
               }`}
             >
               <Crop className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">Select area</span>
+              <span className="hidden md:inline">تحديد منطقة</span>
             </button>
 
             <button
               onClick={() => void handleRunDeepDetect()}
               disabled={isAnalyzingPage}
-              title="Scan the entire page to detect editable text, Arabic, English, and numbers"
+              title="مسح الصفحة كاملة لاستخراج النصوص العربية والإنجليزية والأرقام"
               className={`h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors ${
                 (currentPage?.blocks.length ?? 0) === 0
                   ? 'bg-[#111827] text-white hover:bg-[#1f2937]'
@@ -781,7 +1119,7 @@ export default function App() {
               ) : (
                 <ScanText className="w-3.5 h-3.5" />
               )}
-              <span>{isAnalyzingPage ? 'Scanning…' : 'Scan page'}</span>
+              <span>{isAnalyzingPage ? 'جارٍ المسح…' : 'مسح الصفحة'}</span>
             </button>
 
             <div className="w-px h-5 bg-[#e5e7eb] mx-1" />
@@ -792,71 +1130,75 @@ export default function App() {
               onPointerUp={() => setCompareOriginal(false)}
               onPointerLeave={() => setCompareOriginal(false)}
               disabled={totalEditedCount === 0}
-              title="Hold to compare against the original PDF"
+              title="اضغط مطولاً للمقارنة مع الملف الأصلي"
               className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 select-none whitespace-nowrap shrink-0"
             >
               <Eye className="w-3.5 h-3.5" />
-              <span className="hidden lg:inline">Compare</span>
+              <span className="hidden lg:inline">مقارنة</span>
             </button>
 
             {/* Undo / Redo */}
             <button
               onClick={handleUndo}
               disabled={historyPast.length === 0}
-              title="Undo"
+              title="تراجع"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
             >
-              <Undo2 className="w-3.5 h-3.5" />
+              <Redo2 className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={handleRedo}
               disabled={historyFuture.length === 0}
-              title="Redo"
+              title="إعادة"
               className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
             >
-              <Redo2 className="w-3.5 h-3.5" />
+              <Undo2 className="w-3.5 h-3.5" />
             </button>
           </div>
 
           {/* Active tool hint strip */}
           {tool !== 'select' && (
-            <div className="absolute top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2">
+            <div dir="rtl" className="absolute top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2">
               <span>
                 {tool === 'draw-ocr'
-                  ? 'Drag a box over any text, number, or blank area to edit'
-                  : 'Click any letter on the page to sample its exact ink color'}
+                  ? 'اسحب مربعاً فوق أي نص أو رقم أو مساحة فارغة للتعديل'
+                  : 'انقر على أي حرف في الصفحة لالتقاط لون الحبر المطابق'}
               </span>
               <button
                 onClick={() => setTool('select')}
                 className="text-white/70 hover:text-white underline text-[11px]"
               >
-                Cancel
+                إلغاء
               </button>
             </div>
           )}
 
           {/* Subtle Toast */}
           {toastMsg && (
-            <div className="absolute top-4 right-4 px-3.5 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2 pointer-events-none">
+            <div dir="rtl" className="absolute top-4 right-4 px-3.5 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2 pointer-events-none">
               <Check className="w-3.5 h-3.5 text-emerald-400" />
               <span>{toastMsg}</span>
             </div>
           )}
         </div>
 
-        {/* Right Inspector Sidebar */}
-        <InspectorPanel
-          blocks={currentPage?.blocks ?? []}
-          selectedBlock={selectedBlock}
-          onSelectBlock={setSelectedBlockId}
-          onUpdateBlock={handleUpdateBlock}
-          onResetBlock={handleResetBlock}
-          onDeleteBlock={handleDeleteBlock}
-          eyedropperActive={tool === 'eyedropper'}
-          onToggleEyedropper={() => setTool((t) => (t === 'eyedropper' ? 'select' : 'eyedropper'))}
-          onRunDeepDetect={() => void handleRunDeepDetect()}
-          isAnalyzing={isAnalyzingPage}
-        />
+        {/* Collapsible Right Manual Inspector Sidebar */}
+        {rightOpen && (
+          <InspectorPanel
+            blocks={currentPage?.blocks ?? []}
+            selectedBlock={selectedBlock}
+            onSelectBlock={setSelectedBlockId}
+            onUpdateBlock={handleUpdateBlock}
+            onResetBlock={handleResetBlock}
+            onDeleteBlock={handleDeleteBlock}
+            eyedropperActive={tool === 'eyedropper'}
+            onToggleEyedropper={() => setTool((t) => (t === 'eyedropper' ? 'select' : 'eyedropper'))}
+            onRunDeepDetect={() => void handleRunDeepDetect()}
+            isAnalyzing={isAnalyzingPage}
+            onCollapse={() => setRightOpen(false)}
+            onCutMarginHoverChange={setShowCutMarginOutline}
+          />
+        )}
       </div>
     </div>
   );

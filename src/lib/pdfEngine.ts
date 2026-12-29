@@ -542,7 +542,12 @@ export function isBlockModified(block: TextBlock): boolean {
     a.color.toLowerCase() !== b.color.toLowerCase() ||
     a.align !== b.align ||
     a.direction !== b.direction ||
-    Math.abs(a.rotationDeg - b.rotationDeg) > 0.1
+    Math.abs(a.letterSpacingPt - b.letterSpacingPt) > 0.05 ||
+    Math.abs(a.opacity - b.opacity) > 0.01 ||
+    Math.abs(a.blurPx - b.blurPx) > 0.02 ||
+    Math.abs(a.grainStrength - b.grainStrength) > 0.02 ||
+    Math.abs(a.rotationDeg - b.rotationDeg) > 0.1 ||
+    Boolean(block.userRotated)
   );
 }
 

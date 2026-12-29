@@ -16,7 +16,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
     if (!file) return;
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
     if (!isPdf) {
-      setLocalError('Please choose a valid PDF file (.pdf).');
+      setLocalError('يرجى اختيار ملف PDF صالح بصيغة (.pdf).');
       return;
     }
     setLocalError(null);
@@ -33,24 +33,24 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
   const activeError = localError || error;
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f4f5f7] text-[#111827]">
+    <div dir="rtl" className="min-h-screen flex flex-col bg-[#f4f5f7] text-[#111827]">
       <header className="h-14 px-6 flex items-center justify-between border-b border-[#e2e5ea] bg-white">
-        <span className="text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
+        <span dir="ltr" className="text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
           ClarityPDF
         </span>
         <span className="text-xs text-[#6b7280] whitespace-nowrap shrink-0">
-          PDF layout &amp; text editor
+          محرر النصوص وتنسيق ملفات PDF
         </span>
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
         <div className="w-full max-w-[560px]">
           <div className="text-center mb-8">
-            <h1 className="text-[clamp(1.75rem,3vw,2.35rem)] font-bold tracking-tight text-[#111827] leading-[1.15] mb-3 [text-wrap:balance]">
-              Edit any PDF without losing its original look
+            <h1 className="text-[clamp(1.7rem,3vw,2.25rem)] font-bold tracking-tight text-[#111827] leading-[1.25] mb-3 [text-wrap:balance]">
+              عدّل أي ملف PDF مع الحفاظ على شكله الأصلي تماماً
             </h1>
             <p className="text-[15px] text-[#4b5563] leading-relaxed max-w-[46ch] mx-auto">
-              Upload a digital or scanned PDF. Change Arabic, English, or numbers while matching the exact font, ink color, and layout.
+              ارفع ملف PDF رقمي أو ممسوح ضوئياً. عدّل العربية أو الإنجليزية أو الأرقام مع مطابقة الخط ولون الحبر والتنسيق الأصلي بدقة.
             </p>
           </div>
 
@@ -70,7 +70,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
                 inputRef.current?.click();
               }
             }}
-            aria-label="Upload PDF file"
+            aria-label="رفع ملف PDF"
             className={`group rounded-2xl border bg-white px-8 py-14 text-center transition-all duration-150 ${
               isDragging
                 ? 'border-[#2563eb] ring-4 ring-[#2563eb]/10 bg-[#f8faff]'
@@ -97,17 +97,17 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
             </div>
 
             <p className="text-[15px] font-semibold text-[#111827] mb-1.5">
-              {isLoading ? 'Opening your PDF…' : 'Drop a PDF here, or click to browse'}
+              {isLoading ? 'جارٍ فتح ملف PDF…' : 'اسحب ملف PDF وأفلته هنا، أو انقر للاختيار'}
             </p>
             <p className="text-xs text-[#6b7280]">
-              PDF format only · Unedited pages and pixels stay completely untouched
+              صيغة PDF فقط · تبقى الصفحات والمساحات غير المعدّلة مطابقة للأصل تماماً
             </p>
 
             {!isLoading && (
               <div className="mt-6">
                 <span className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#111827] text-white text-sm font-medium group-hover:bg-[#1f2937] transition-colors">
                   <FileText className="w-4 h-4" />
-                  Select PDF file
+                  اختيار ملف PDF
                 </span>
               </div>
             )}
@@ -121,11 +121,11 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
           )}
 
           <div className="mt-8 flex items-center justify-center gap-3 text-xs text-[#6b7280] flex-wrap">
-            <span>Arabic &amp; English</span>
+            <span>العربية والإنجليزية</span>
             <span aria-hidden="true">·</span>
-            <span>Scanned &amp; photo PDFs</span>
+            <span>الملفات الممسوحة والصور</span>
             <span aria-hidden="true">·</span>
-            <span>Exact style cloning</span>
+            <span>مطابقة دقيقة للتنسيق</span>
           </div>
         </div>
       </main>

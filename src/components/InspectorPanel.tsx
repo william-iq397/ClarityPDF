@@ -14,6 +14,7 @@ import {
   ArrowRight,
   Search,
   Italic,
+  PanelRightClose,
 } from 'lucide-react';
 import type { TextAlign, TextBlock, TextDirection } from '../types/pdf';
 import { FONT_OPTIONS, detectDirection } from '../lib/fonts';
@@ -30,15 +31,17 @@ interface InspectorPanelProps {
   onToggleEyedropper: () => void;
   onRunDeepDetect: () => void;
   isAnalyzing: boolean;
+  onCollapse?: () => void;
+  onCutMarginHoverChange?: (active: boolean) => void;
 }
 
 const WEIGHT_OPTIONS = [
-  { value: 300, label: 'Light' },
-  { value: 400, label: 'Regular' },
-  { value: 500, label: 'Medium' },
-  { value: 600, label: 'SemiBold' },
-  { value: 700, label: 'Bold' },
-  { value: 800, label: 'ExtraBold' },
+  { value: 300, label: 'خفيف' },
+  { value: 400, label: 'عادي' },
+  { value: 500, label: 'متوسط' },
+  { value: 600, label: 'شبه عريض' },
+  { value: 700, label: 'عريض' },
+  { value: 800, label: 'عريض جداً' },
 ];
 
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
@@ -52,6 +55,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onToggleEyedropper,
   onRunDeepDetect,
   isAnalyzing,
+  onCollapse,
+  onCutMarginHoverChange,
 }) => {
   const [listFilter, setListFilter] = useState<'all' | 'edited'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -74,21 +79,24 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     const arabicFonts = FONT_OPTIONS.filter((f) => f.script === 'arabic' || f.script === 'both');
 
     return (
-      <aside className="w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden">
+      <aside
+        dir="rtl"
+        className="w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden"
+      >
         <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
           <button
             onClick={() => onSelectBlock(null)}
             className="text-xs font-medium text-[#4b5563] hover:text-[#111827] flex items-center gap-1 whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            All text
+            <ArrowRight className="w-3.5 h-3.5" />
+            كل النصوص
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
             {modified && selectedBlock.source !== 'manual' && (
               <button
                 onClick={() => onResetBlock(selectedBlock.id)}
-                title="Revert to original document text and style"
+                title="استعادة النص والتنسيق الأصلي"
                 className="p-1.5 rounded-md text-[#4b5563] hover:text-[#111827] hover:bg-[#f3f4f6] transition-colors"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
@@ -97,10 +105,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {selectedBlock.source === 'manual' && (
               <button
                 onClick={() => onDeleteBlock(selectedBlock.id)}
-                title="Delete added text"
+                title="حذف النص المضاف"
                 className="p-1.5 rounded-md text-red-600 hover:bg-red-50 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {onCollapse && (
+              <button
+                onClick={onCollapse}
+                title="إخفاء المحرر اليدوي"
+                className="p-1.5 rounded-md text-[#6b7280] hover:text-[#111827] hover:bg-[#f3f4f6] transition-colors"
+              >
+                <PanelRightClose className="w-4 h-4" />
               </button>
             )}
           </div>
@@ -114,10 +131,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 htmlFor="block-text-input"
                 className="text-xs font-semibold text-[#111827]"
               >
-                Text content
+                محتوى النص
               </label>
-              <span className="text-[11px] text-[#6b7280] font-mono-tabular">
-                {selectedBlock.style.direction.toUpperCase()}
+              <span className="text-[11px] text-[#6b7280]">
+                {selectedBlock.style.direction === 'rtl' ? 'من اليمين' : 'من اليسار'}
               </span>
             </div>
             <textarea
@@ -146,23 +163,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               onBlur={() => {
                 onUpdateBlock(selectedBlock.id, (b) => b, true);
               }}
-              placeholder="Type replacement text…"
+              placeholder="اكتب النص البديل…"
               className="w-full rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-sm text-[#111827] leading-relaxed focus:bg-white focus:border-[#2563eb] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 resize-y"
             />
             {selectedBlock.originalText && selectedBlock.text !== selectedBlock.originalText && (
               <p className="mt-1.5 text-[11px] text-[#6b7280] truncate" dir="auto" title={selectedBlock.originalText}>
-                Original: {selectedBlock.originalText}
+                الأصل: {selectedBlock.originalText}
               </p>
             )}
           </div>
 
           <div className="border-t border-[#eceff3] pt-4 space-y-3.5">
-            <div className="text-xs font-semibold text-[#111827]">Font &amp; style match</div>
+            <div className="text-xs font-semibold text-[#111827]">مطابقة الخط والتنسيق</div>
 
             {/* Font Family */}
             <div>
               <label htmlFor="font-family-select" className="block text-[11px] text-[#6b7280] mb-1">
-                Font family
+                نوع الخط
               </label>
               <select
                 id="font-family-select"
@@ -176,14 +193,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 }
                 className="w-full h-9 rounded-lg border border-[#d1d5db] bg-white px-2.5 text-xs text-[#111827] focus:border-[#2563eb] focus:outline-none"
               >
-                <optgroup label="Arabic fonts">
+                <optgroup label="خطوط عربية">
                   {arabicFonts.map((f) => (
                     <option key={`ar-${f.id}`} value={f.id}>
                       {f.label}
                     </option>
                   ))}
                 </optgroup>
-                <optgroup label="English &amp; Latin fonts">
+                <optgroup label="خطوط إنجليزية ولاتينية">
                   {latinFonts.map((f) => (
                     <option key={`la-${f.id}`} value={f.id}>
                       {f.label}
@@ -197,7 +214,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <div>
                 <label htmlFor="font-size-input" className="block text-[11px] text-[#6b7280] mb-1">
-                  Size (pt)
+                  الحجم (نقطة)
                 </label>
                 <input
                   id="font-size-input"
@@ -220,7 +237,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
               <div>
                 <label htmlFor="font-weight-select" className="block text-[11px] text-[#6b7280] mb-1">
-                  Weight
+                  السُمك
                 </label>
                 <select
                   id="font-weight-select"
@@ -246,9 +263,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             {/* Alignment + Italic + Direction */}
             <div className="flex items-center gap-2">
               <div className="flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] flex-1">
-                {(['left', 'center', 'right'] as TextAlign[]).map((align) => {
+                {(['right', 'center', 'left'] as TextAlign[]).map((align) => {
                   const Icon = align === 'left' ? AlignLeft : align === 'center' ? AlignCenter : AlignRight;
                   const active = selectedBlock.style.align === align;
+                  const alignLabel = align === 'right' ? 'يمين' : align === 'center' ? 'وسط' : 'يسار';
                   return (
                     <button
                       key={align}
@@ -259,7 +277,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                           true,
                         )
                       }
-                      title={`Align ${align}`}
+                      title={`محاذاة لـ${alignLabel}`}
                       className={`flex-1 h-7 rounded-md flex items-center justify-center transition-colors ${
                         active ? 'bg-white text-[#111827] shadow-sm' : 'text-[#6b7280] hover:text-[#111827]'
                       }`}
@@ -278,7 +296,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     true,
                   )
                 }
-                title="Italic"
+                title="خط مائل"
                 className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors ${
                   selectedBlock.style.italic
                     ? 'bg-[#eef2ff] border-[#2563eb] text-[#2563eb]'
@@ -303,16 +321,16 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     true,
                   )
                 }
-                title="Toggle text direction (LTR / RTL)"
-                className="h-8 px-2.5 rounded-lg border border-[#e5e7eb] bg-white text-[11px] font-mono-tabular font-medium text-[#374151] hover:border-[#9ca3af] whitespace-nowrap shrink-0"
+                title="تبديل اتجاه النص (يمين / يسار)"
+                className="h-8 px-2.5 rounded-lg border border-[#e5e7eb] bg-white text-[11px] font-medium text-[#374151] hover:border-[#9ca3af] whitespace-nowrap shrink-0"
               >
-                {selectedBlock.style.direction.toUpperCase()}
+                {selectedBlock.style.direction === 'rtl' ? 'عربي' : 'لاتيني'}
               </button>
             </div>
 
             {/* Ink Color + Eyedropper */}
             <div>
-              <label className="block text-[11px] text-[#6b7280] mb-1">Ink color</label>
+              <label className="block text-[11px] text-[#6b7280] mb-1">لون الحبر</label>
               <div className="flex items-center gap-2">
                 <input
                   type="color"
@@ -329,6 +347,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 />
                 <input
                   type="text"
+                  dir="ltr"
                   value={selectedBlock.style.color}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -340,11 +359,11 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       );
                     }
                   }}
-                  className="flex-1 h-9 rounded-lg border border-[#d1d5db] bg-white px-2.5 text-xs font-mono-tabular text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                  className="flex-1 h-9 rounded-lg border border-[#d1d5db] bg-white px-2.5 text-xs font-mono-tabular text-center text-[#111827] focus:border-[#2563eb] focus:outline-none"
                 />
                 <button
                   onClick={onToggleEyedropper}
-                  title="Pick ink color directly from the PDF page"
+                  title="التقاط لون الحبر مباشرة من الصفحة"
                   className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     eyedropperActive
                       ? 'bg-[#2563eb] border-[#2563eb] text-white'
@@ -352,11 +371,122 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   }`}
                 >
                   <Pipette className="w-3.5 h-3.5" />
-                  Pick
+                  التقاط
                 </button>
               </div>
             </div>
           </div>
+
+          {/* Explicit User-Controlled Cut Margin Outside Selected Box */}
+          {selectedBlock.eraseBackground && (() => {
+            const pad = selectedBlock.erasePad ?? { top: 0, right: 0, bottom: 0, left: 0 };
+            const hasAnyPad = pad.top > 0 || pad.right > 0 || pad.bottom > 0 || pad.left > 0;
+            const uniformVal =
+              pad.top === pad.right && pad.right === pad.bottom && pad.bottom === pad.left
+                ? pad.top
+                : Math.max(pad.top, pad.right, pad.bottom, pad.left);
+
+            const setSide = (side: 'top' | 'right' | 'bottom' | 'left', raw: number) => {
+              const val = Math.max(0, Math.min(24, Number((Number.isFinite(raw) ? raw : 0).toFixed(1))));
+              onUpdateBlock(
+                selectedBlock.id,
+                (b) => ({
+                  ...b,
+                  erasePad: {
+                    ...(b.erasePad ?? { top: 0, right: 0, bottom: 0, left: 0 }),
+                    [side]: val,
+                  },
+                }),
+                true,
+              );
+            };
+
+            const setAllSides = (raw: number, record = true) => {
+              const val = Math.max(0, Math.min(24, Number((Number.isFinite(raw) ? raw : 0).toFixed(1))));
+              onUpdateBlock(
+                selectedBlock.id,
+                (b) => ({
+                  ...b,
+                  erasePad: { top: val, right: val, bottom: val, left: val },
+                }),
+                record,
+              );
+            };
+
+            return (
+              <div
+                className="border-t border-[#eceff3] pt-4 space-y-2.5"
+                onMouseEnter={() => onCutMarginHoverChange?.(true)}
+                onMouseLeave={() => onCutMarginHoverChange?.(false)}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#111827]">
+                    القص خارج الإطار
+                  </span>
+                  {hasAnyPad && (
+                    <button
+                      onClick={() => setAllSides(0, true)}
+                      className="text-[11px] font-medium text-[#2563eb] hover:underline"
+                    >
+                      إعادة ضبط ٠
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <div className="flex justify-between text-[11px] text-[#6b7280] mb-1">
+                    <span>جميع الجوانب</span>
+                    <span className="font-mono-tabular">{uniformVal.toFixed(1)} pt</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={0.5}
+                    value={Math.min(12, uniformVal)}
+                    onChange={(e) => setAllSides(Number(e.target.value), false)}
+                    onPointerUp={() => onUpdateBlock(selectedBlock.id, (b) => b, true)}
+                    className="w-full accent-amber-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(
+                    [
+                      { key: 'top', label: 'أعلى' },
+                      { key: 'right', label: 'يمين' },
+                      { key: 'bottom', label: 'أسفل' },
+                      { key: 'left', label: 'يسار' },
+                    ] as const
+                  ).map(({ key: side, label }) => (
+                    <div key={side}>
+                      <label
+                        htmlFor={`cut-pad-${side}`}
+                        className="block text-[10px] text-[#6b7280] mb-0.5 text-center"
+                      >
+                        {label}
+                      </label>
+                      <input
+                        id={`cut-pad-${side}`}
+                        type="number"
+                        dir="ltr"
+                        min={0}
+                        max={24}
+                        step={0.5}
+                        value={pad[side]}
+                        onChange={(e) => setSide(side, Number(e.target.value))}
+                        className="w-full h-7 rounded-md border border-[#d1d5db] bg-white px-1 text-[11px] text-center font-mono-tabular text-[#111827] focus:border-amber-500 focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <p className="text-[10px] text-[#6b7280] leading-snug">
+                  القيمة 0 تعني القص داخل الإطار فقط. يمكنك سحب الإطار أو أطرافه أو المقبض العلوي مباشرة على الصفحة.
+                </p>
+              </div>
+            );
+          })()}
 
           {/* Fine Optical & Position Matching */}
           <div className="border-t border-[#eceff3] pt-3">
@@ -364,7 +494,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               onClick={() => setShowFineMatch((s) => !s)}
               className="w-full flex items-center justify-between py-1 text-xs font-semibold text-[#374151] hover:text-[#111827]"
             >
-              <span>Optical &amp; position match</span>
+              <span>الضبط البصري والموضع</span>
               {showFineMatch ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
 
@@ -382,7 +512,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         : 'text-[#6b7280]'
                     }`}
                   >
-                    Fit in slot
+                    ملاءمة الإطار
                   </button>
                   <button
                     onClick={() =>
@@ -394,15 +524,38 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         : 'text-[#6b7280]'
                     }`}
                   >
-                    Keep exact size
+                    حفظ الحجم الأصلي
                   </button>
+                </div>
+
+                {/* Letter Spacing */}
+                <div>
+                  <div className="flex justify-between text-[11px] text-[#6b7280] mb-1">
+                    <span>تباعد الأحرف</span>
+                    <span dir="ltr" className="font-mono-tabular">{selectedBlock.style.letterSpacingPt.toFixed(2)}pt</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={-2.5}
+                    max={4}
+                    step={0.1}
+                    value={selectedBlock.style.letterSpacingPt}
+                    onChange={(e) =>
+                      onUpdateBlock(
+                        selectedBlock.id,
+                        (b) => ({ ...b, style: { ...b.style, letterSpacingPt: Number(e.target.value) } }),
+                        false,
+                      )
+                    }
+                    className="w-full accent-[#2563eb]"
+                  />
                 </div>
 
                 {/* Softness Blur */}
                 <div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] mb-1">
-                    <span>Scan softness</span>
-                    <span className="font-mono-tabular">{selectedBlock.style.blurPx.toFixed(2)}px</span>
+                    <span>نعومة المسح</span>
+                    <span dir="ltr" className="font-mono-tabular">{selectedBlock.style.blurPx.toFixed(2)}px</span>
                   </div>
                   <input
                     type="range"
@@ -424,7 +577,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {/* Paper Grain Blend */}
                 <div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] mb-1">
-                    <span>Paper grain blend</span>
+                    <span>ملمس الورق</span>
                     <span className="font-mono-tabular">{Math.round(selectedBlock.style.grainStrength * 100)}%</span>
                   </div>
                   <input
@@ -447,19 +600,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {/* Rotation Angle */}
                 <div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] mb-1">
-                    <span>Tilt angle</span>
-                    <span className="font-mono-tabular">{selectedBlock.style.rotationDeg.toFixed(1)}°</span>
+                    <span>زاوية الميل</span>
+                    <span dir="ltr" className="font-mono-tabular">{selectedBlock.style.rotationDeg.toFixed(1)}°</span>
                   </div>
                   <input
                     type="range"
-                    min={-15}
-                    max={15}
+                    min={-45}
+                    max={45}
                     step={0.2}
                     value={selectedBlock.style.rotationDeg}
                     onChange={(e) =>
                       onUpdateBlock(
                         selectedBlock.id,
-                        (b) => ({ ...b, style: { ...b.style, rotationDeg: Number(e.target.value) } }),
+                        (b) => ({
+                          ...b,
+                          userRotated: true,
+                          style: { ...b.style, rotationDeg: Number(e.target.value) },
+                        }),
                         false,
                       )
                     }
@@ -470,7 +627,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {/* Opacity */}
                 <div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] mb-1">
-                    <span>Ink density</span>
+                    <span>كثافة الحبر</span>
                     <span className="font-mono-tabular">{Math.round(selectedBlock.style.opacity * 100)}%</span>
                   </div>
                   <input
@@ -493,12 +650,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 {/* Micro position nudge */}
                 <div>
                   <div className="flex justify-between text-[11px] text-[#6b7280] mb-1.5">
-                    <span>Nudge position</span>
-                    <span className="font-mono-tabular">
+                    <span>تحريك النص</span>
+                    <span dir="ltr" className="font-mono-tabular">
                       {selectedBlock.offsetXPt.toFixed(1)}, {selectedBlock.offsetYPt.toFixed(1)} pt
                     </span>
                   </div>
-                  <div className="grid grid-cols-4 gap-1.5">
+                  <div dir="ltr" className="grid grid-cols-4 gap-1.5">
                     <button
                       onClick={() =>
                         onUpdateBlock(
@@ -508,7 +665,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         )
                       }
                       className="h-8 rounded-md border border-[#e5e7eb] hover:bg-[#f3f4f6] flex items-center justify-center"
-                      title="Move left 0.5pt"
+                      title="تحريك لليسار 0.5 نقطة"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" />
                     </button>
@@ -521,7 +678,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         )
                       }
                       className="h-8 rounded-md border border-[#e5e7eb] hover:bg-[#f3f4f6] flex items-center justify-center"
-                      title="Move up 0.5pt"
+                      title="تحريك للأعلى 0.5 نقطة"
                     >
                       <ArrowUp className="w-3.5 h-3.5" />
                     </button>
@@ -534,7 +691,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         )
                       }
                       className="h-8 rounded-md border border-[#e5e7eb] hover:bg-[#f3f4f6] flex items-center justify-center"
-                      title="Move down 0.5pt"
+                      title="تحريك للأسفل 0.5 نقطة"
                     >
                       <ArrowDown className="w-3.5 h-3.5" />
                     </button>
@@ -547,7 +704,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         )
                       }
                       className="h-8 rounded-md border border-[#e5e7eb] hover:bg-[#f3f4f6] flex items-center justify-center"
-                      title="Move right 0.5pt"
+                      title="تحريك لليمين 0.5 نقطة"
                     >
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
@@ -562,24 +719,38 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   }
 
   return (
-    <aside className="w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden">
-      <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between shrink-0">
-        <span className="text-xs font-semibold text-[#111827]">Detected text</span>
-        <span className="text-[11px] font-mono-tabular text-[#6b7280]">
-          {blocks.length}
-        </span>
+    <aside
+      dir="rtl"
+      className="w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden"
+    >
+      <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-semibold text-[#111827] whitespace-nowrap">المحرر اليدوي</span>
+          <span className="text-[11px] font-mono-tabular text-[#9ca3af]">
+            {blocks.length}
+          </span>
+        </div>
+        {onCollapse && (
+          <button
+            onClick={onCollapse}
+            title="إخفاء المحرر اليدوي"
+            className="p-1.5 rounded-md text-[#6b7280] hover:text-[#111827] hover:bg-[#f3f4f6] transition-colors"
+          >
+            <PanelRightClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       <div className="p-3 border-b border-[#eceff3] space-y-2.5 shrink-0">
         <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[#9ca3af] absolute left-2.5 top-1/2 -translate-y-1/2" />
+          <Search className="w-3.5 h-3.5 text-[#9ca3af] absolute right-2.5 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             dir="auto"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Find text or number…"
-            className="w-full h-8 pl-8 pr-3 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
+            placeholder="ابحث عن نص أو رقم…"
+            className="w-full h-8 pr-8 pl-3 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
           />
         </div>
 
@@ -590,7 +761,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               listFilter === 'all' ? 'bg-white text-[#111827] shadow-sm' : 'text-[#6b7280] hover:text-[#111827]'
             }`}
           >
-            All ({blocks.length})
+            الكل ({blocks.length})
           </button>
           <button
             onClick={() => setListFilter('edited')}
@@ -598,7 +769,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               listFilter === 'edited' ? 'bg-white text-[#111827] shadow-sm' : 'text-[#6b7280] hover:text-[#111827]'
             }`}
           >
-            Edited ({editedCount})
+            المعدّل ({editedCount})
           </button>
         </div>
       </div>
@@ -607,17 +778,17 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         {isAnalyzing && blocks.length === 0 ? (
           <div className="p-6 text-center space-y-2">
             <div className="w-5 h-5 border-2 border-[#2563eb] border-t-transparent rounded-full animate-spin mx-auto" />
-            <p className="text-xs font-medium text-[#374151]">Reading layout and fonts…</p>
-            <p className="text-[11px] text-[#6b7280]">Extracting Arabic, English, and numbers</p>
+            <p className="text-xs font-medium text-[#374151]">جارٍ قراءة التخطيط والخطوط…</p>
+            <p className="text-[11px] text-[#6b7280]">استخراج العربية والإنجليزية والأرقام</p>
           </div>
         ) : filteredBlocks.length === 0 ? (
           <div className="p-6 text-center">
             <p className="text-xs text-[#6b7280] mb-3.5 leading-relaxed">
               {listFilter === 'edited'
-                ? 'No changes on this page yet. Click any text on the document to edit it.'
+                ? 'لا توجد تعديلات في هذه الصفحة بعد. انقر على أي نص في المستند لتعديله.'
                 : blocks.length === 0
-                  ? 'Ready to edit. Click Scan page to detect all text, or use Select area for one specific field.'
-                  : 'No matching text found.'}
+                  ? 'جاهز للتعديل. اضغط على مسح الصفحة لاكتشاف كل النصوص، أو استخدم تحديد منطقة لاختيار حقل واحد.'
+                  : 'لم يتم العثور على نص مطابق.'}
             </p>
             {blocks.length === 0 && (
               <button
@@ -625,7 +796,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 disabled={isAnalyzing}
                 className="px-4 py-2 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1f2937] disabled:opacity-50"
               >
-                {isAnalyzing ? 'Scanning…' : 'Scan page'}
+                {isAnalyzing ? 'جارٍ المسح…' : 'مسح الصفحة'}
               </button>
             )}
           </div>
@@ -636,7 +807,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               <button
                 key={block.id}
                 onClick={() => onSelectBlock(block.id)}
-                className="w-full text-left px-4 py-2.5 hover:bg-[#f8faff] transition-colors block"
+                className="w-full text-right px-4 py-2.5 hover:bg-[#f8faff] transition-colors block"
               >
                 <div className="flex items-start justify-between gap-2">
                   <span
@@ -649,14 +820,14 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   </span>
                   {modified && (
                     <span className="text-[10px] font-medium text-[#2563eb] shrink-0">
-                      Edited
+                      معدّل
                     </span>
                   )}
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[#9ca3af] font-mono-tabular">
-                  <span>{block.style.fontSizePt.toFixed(0)}pt</span>
+                  <span dir="ltr">{block.style.fontSizePt.toFixed(0)}pt</span>
                   <span aria-hidden="true">·</span>
-                  <span>{block.style.direction.toUpperCase()}</span>
+                  <span>{block.style.direction === 'rtl' ? 'عربي' : 'لاتيني'}</span>
                 </div>
               </button>
             );

@@ -35,6 +35,13 @@ export interface BoundingBoxNorm {
   h: number; // 0..1 height
 }
 
+export interface EraseMarginsPt {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
 export interface TextBlock {
   id: string;
   pageIndex: number; // 0-based
@@ -47,6 +54,10 @@ export interface TextBlock {
   offsetYPt: number;
   // Whether this block should erase the pixels underneath it (true for edited existing text, false for newly added freeform text)
   eraseBackground: boolean;
+  // Explicit user-controlled cut margins outside the selected box (in PDF points, default 0 on all sides)
+  erasePad?: EraseMarginsPt;
+  // True once user manually rotated the block (so 0° is respected even if OCR detected skew)
+  userRotated?: boolean;
   // Background hint from detection/sampling
   bgColorHint: string;
   style: TextStyle;
