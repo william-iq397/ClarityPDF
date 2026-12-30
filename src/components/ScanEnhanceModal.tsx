@@ -71,9 +71,11 @@ export const ScanEnhanceModal: React.FC<ScanEnhanceModalProps> = ({
   const [corners, setCorners] = useState<DocumentQuad>(() => detectDocumentCorners(sourceCanvas).corners);
   const [foundQuad, setFoundQuad] = useState<boolean>(() => detectDocumentCorners(sourceCanvas).foundQuad);
   const [draggingIdx, setDraggingIdx] = useState<number | null>(null);
+  const [loupeClientPos, setLoupeClientPos] = useState<{ x: number; y: number } | null>(null);
 
   const cropStageRef = useRef<HTMLDivElement>(null);
   const cropContainerRef = useRef<HTMLDivElement>(null);
+  const loupeCanvasRef = useRef<HTMLCanvasElement>(null);
   const [containerSize, setContainerSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
   useEffect(() => {
@@ -199,12 +201,129 @@ export const ScanEnhanceModal: React.FC<ScanEnhanceModalProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    setLoupeClientPos({
+      x: rect.left + nx * rect.width,
+      y: rect.top + ny * rect.height,
+    });
     setCorners((prev) => {
       const next = prev.map((p) => ({ ...p })) as DocumentQuad;
       next[idx] = { x: nx, y: ny };
       return next;
     });
   };
+
+  // Render crisp 2x Retina magnifying loupe centered on the exact corner being placed
+  useEffect(() => {
+    if (draggingIdx === null) return;
+    const loupe = loupeCanvasRef.current;
+    if (!loupe) return;
+    const ctx = loupe.getContext('2d');
+    if (!ctx) return;
+
+    const size = loupe.width; // 192px backing for 96px CSS display
+    const half = size / 2;
+    const pt = corners[draggingIdx];
+    const iw = workingCanvas.width;
+    const ih = workingCanvas.height;
+
+    const srcSpan = Math.max(80, Math.min(iw, ih) * 0.14);
+    const scale = size / srcSpan;
+    const cx = pt.x * iw;
+    const cy = pt.y * ih;
+
+    ctx.save();
+    ctx.clearRect(0, 0, size, size);
+
+    // Clip to crisp circular lens
+    ctx.beginPath();
+    ctx.arc(half, half, half, 0, Math.PI * 2);
+    ctx.clip();
+
+    // Clean backdrop outside image bounds when dragging near corners/edges
+    ctx.fillStyle = '#dde2ea';
+    ctx.fillRect(0, 0, size, size);
+
+    // Draw zoomed slice directly from high-resolution workingCanvas
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(
+      workingCanvas,
+      cx - srcSpan / 2,
+      cy - srcSpan / 2,
+      srcSpan,
+      srcSpan,
+      0,
+      0,
+      size,
+      size,
+    );
+
+    // Draw the two adjacent perspective edge lines converging right at the loupe center
+    const prevPt = corners[(draggingIdx + 3) % 4];
+    const nextPt = corners[(draggingIdx + 1) % 4];
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 6;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(half + (prevPt.x * iw - cx) * scale, half + (prevPt.y * ih - cy) * scale);
+    ctx.lineTo(half, half);
+    ctx.lineTo(half + (nextPt.x * iw - cx) * scale, half + (nextPt.y * ih - cy) * scale);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#2563eb';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(half + (prevPt.x * iw - cx) * scale, half + (prevPt.y * ih - cy) * scale);
+    ctx.lineTo(half, half);
+    ctx.lineTo(half + (nextPt.x * iw - cx) * scale, half + (nextPt.y * ih - cy) * scale);
+    ctx.stroke();
+
+    // Precision crosshair centered on exact selected pixel
+    const arm = 18;
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(half - arm, half);
+    ctx.lineTo(half + arm, half);
+    ctx.moveTo(half, half - arm);
+    ctx.lineTo(half, half + arm);
+    ctx.stroke();
+
+    ctx.strokeStyle = '#1d4ed8';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(half - arm, half);
+    ctx.lineTo(half + arm, half);
+    ctx.moveTo(half, half - arm);
+    ctx.lineTo(half, half + arm);
+    ctx.stroke();
+
+    ctx.fillStyle = '#2563eb';
+    ctx.beginPath();
+    ctx.arc(half, half, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }, [corners, draggingIdx, workingCanvas]);
+
+  const loupeScreenStyle = useMemo<React.CSSProperties | null>(() => {
+    if (draggingIdx === null || !loupeClientPos || typeof window === 'undefined') return null;
+    const loupeSize = 96;
+    const half = loupeSize / 2;
+    const offset = 84;
+    let cy = loupeClientPos.y - offset;
+    if (cy - half < 12) {
+      cy = loupeClientPos.y + offset;
+    }
+    const cx = Math.max(half + 10, Math.min(window.innerWidth - half - 10, loupeClientPos.x));
+    const clampedY = Math.max(half + 10, Math.min(window.innerHeight - half - 10, cy));
+    return {
+      left: `${cx}px`,
+      top: `${clampedY}px`,
+      width: `${loupeSize}px`,
+      height: `${loupeSize}px`,
+    };
+  }, [draggingIdx, loupeClientPos]);
 
   const polygonPoints = corners.map((p) => `${(p.x * 100).toFixed(2)},${(p.y * 100).toFixed(2)}`).join(' ');
   const activeModeMeta = MODE_OPTIONS.find((m) => m.id === mode) ?? MODE_OPTIONS[0];
@@ -417,12 +536,16 @@ export const ScanEnhanceModal: React.FC<ScanEnhanceModalProps> = ({
                       onPointerUp={(e) => {
                         if (draggingIdx === idx) {
                           setDraggingIdx(null);
+                          setLoupeClientPos(null);
                           if ((e.currentTarget as HTMLElement).hasPointerCapture(e.pointerId)) {
                             (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
                           }
                         }
                       }}
-                      onPointerCancel={() => setDraggingIdx(null)}
+                      onPointerCancel={() => {
+                        setDraggingIdx(null);
+                        setLoupeClientPos(null);
+                      }}
                       className={`absolute -translate-x-1/2 -translate-y-1/2 w-11 h-11 sm:w-8 sm:h-8 rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing touch-none transition-transform ${
                         draggingIdx === idx ? 'scale-115 z-20' : 'z-10'
                       }`}
@@ -492,6 +615,22 @@ export const ScanEnhanceModal: React.FC<ScanEnhanceModalProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Magnifying Loupe while dragging any corner handle (never occluded by finger or container) */}
+      {draggingIdx !== null && loupeScreenStyle && (
+        <div
+          aria-hidden="true"
+          style={loupeScreenStyle}
+          className="fixed z-[60] -translate-x-1/2 -translate-y-1/2 rounded-full pointer-events-none shadow-[0_12px_28px_-4px_rgba(15,23,42,0.42)] ring-[3px] ring-white outline outline-2 outline-[#2563eb] overflow-hidden bg-[#dde2ea]"
+        >
+          <canvas
+            ref={loupeCanvasRef}
+            width={192}
+            height={192}
+            className="w-full h-full block"
+          />
+        </div>
+      )}
     </div>
   );
 };
