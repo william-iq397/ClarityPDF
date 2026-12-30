@@ -147,6 +147,7 @@ export default function App() {
   );
   const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
   const [isAgentBusy, setIsAgentBusy] = useState(false);
+  const [agentBusyText, setAgentBusyText] = useState<string>('جارٍ المقارنة والمطابقة…');
   const [showCutMarginOutline, setShowCutMarginOutline] = useState(false);
 
   // Freehand background color brush ("drawer") tool state
@@ -920,7 +921,7 @@ export default function App() {
       const controller = new AbortController();
       agentAbortRef.current = controller;
       agentTimedOutRef.current = false;
-      const timeoutId = window.setTimeout(() => {
+      let timeoutId = window.setTimeout(() => {
         if (agentAbortRef.current === controller) {
           agentTimedOutRef.current = true;
           controller.abort();
@@ -928,11 +929,96 @@ export default function App() {
       }, 24000);
 
       setIsAgentBusy(true);
+      setAgentBusyText('جارٍ المقارنة والمطابقة…');
 
       let beforeThumb: string | undefined;
       let afterThumb: string | undefined;
 
       try {
+        // Auto-scan the page first if the user asks the AI to edit before hitting "مسح الصفحة"
+        let activeBlocks: TextBlock[] = currentPage.blocks;
+        const session = sessionRef.current;
+        if (activeBlocks.length === 0 && session) {
+          setAgentBusyText('جارٍ مسح الصفحة تلقائياً لتنفيذ طلبك…');
+          let canvas = session.pageCanvases.get(currentPageIndex);
+          if (!canvas) {
+            const rendered = await renderPageToCanvas(session, currentPageIndex);
+            canvas = rendered.canvas;
+          }
+          if (controller.signal.aborted) return;
+
+          const nativeRes = await extractNativeBlocks(
+            session,
+            currentPageIndex,
+            canvas,
+            currentPage.widthPt,
+            currentPage.heightPt,
+          );
+          if (controller.signal.aborted) return;
+
+          let scannedBlocks: TextBlock[] = [];
+          let isScannedOrPhoto = false;
+          let estimatedBlur = 0;
+          let estimatedGrain = 0;
+
+          if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
+            scannedBlocks = nativeRes.blocks;
+          } else {
+            const scanRes = await analyzePageWithAI(
+              canvas,
+              currentPageIndex,
+              currentPage.heightPt,
+              undefined,
+              controller.signal,
+            );
+            if (controller.signal.aborted) return;
+            scannedBlocks = scanRes.blocks;
+            isScannedOrPhoto = scanRes.isScannedOrPhoto;
+            estimatedBlur = scanRes.estimatedBlur;
+            estimatedGrain = scanRes.estimatedGrain;
+          }
+
+          if (scannedBlocks.length === 0) {
+            setAgentMessages((prev) => [
+              ...prev,
+              {
+                id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                role: 'assistant',
+                text: 'لم يتم العثور على نص قابل للقراءة في هذه الصفحة. جرّب أداة «تحديد منطقة» حول النص المطلوب ثم أعد الطلب.',
+                error: true,
+              },
+            ]);
+            return;
+          }
+
+          activeBlocks = scannedBlocks;
+          setPages((prev) =>
+            prev.map((p) => {
+              if (p.pageIndex !== currentPageIndex) return p;
+              const merged = mergeScannedBlocksPreservingEdits(p.blocks, scannedBlocks);
+              return {
+                ...p,
+                blocks: merged.blocks,
+                nativeExtracted: true,
+                aiAnalyzed: nativeRes.needsVisualOcr || nativeRes.blocks.length === 0,
+                isScannedOrPhoto,
+                estimatedBlur,
+                estimatedGrain,
+              };
+            }),
+          );
+
+          // Reset timeout window for the AI edit request itself
+          window.clearTimeout(timeoutId);
+          timeoutId = window.setTimeout(() => {
+            if (agentAbortRef.current === controller) {
+              agentTimedOutRef.current = true;
+              controller.abort();
+            }
+          }, 22000);
+          setAgentBusyText('جارٍ تنفيذ التعديل على الصفحة…');
+        }
+
         const shouldCaptureCrops =
           Boolean(selectedBlock && currentBaseCanvas) &&
           (forceCompare || (selectedBlock ? isBlockModified(selectedBlock) : false));
@@ -949,7 +1035,7 @@ export default function App() {
           afterThumb = crops.afterDataUrl;
         }
 
-        const compactBlocks = currentPage.blocks.map((b) => ({
+        const compactBlocks = activeBlocks.map((b) => ({
           id: b.id,
           text: b.text,
           originalText: b.originalText,
@@ -1011,18 +1097,41 @@ export default function App() {
           );
         }
 
-        const resolvedTargetId: string | undefined =
+        // Normalize single or multi-block edits returned by the server
+        const rawEdits: Array<{ targetBlockId: string; changes: Record<string, any> }> = Array.isArray(data.edits)
+          ? data.edits.filter(
+              (item: any) =>
+                item &&
+                typeof item.targetBlockId === 'string' &&
+                activeBlocks.some((b) => b.id === item.targetBlockId) &&
+                item.changes &&
+                typeof item.changes === 'object' &&
+                Object.keys(item.changes).length > 0,
+            )
+          : [];
+
+        if (
+          rawEdits.length === 0 &&
+          typeof data.targetBlockId === 'string' &&
+          activeBlocks.some((b) => b.id === data.targetBlockId) &&
+          data.changes &&
+          typeof data.changes === 'object' &&
+          Object.keys(data.changes).length > 0
+        ) {
+          rawEdits.push({ targetBlockId: data.targetBlockId, changes: data.changes });
+        }
+
+        const revertTargetId: string | undefined =
           (typeof data.targetBlockId === 'string' &&
-            currentPage.blocks.some((b) => b.id === data.targetBlockId) &&
+            activeBlocks.some((b) => b.id === data.targetBlockId) &&
             data.targetBlockId) ||
-          selectedBlock?.id;
+          (selectedBlock && activeBlocks.some((b) => b.id === selectedBlock.id) ? selectedBlock.id : undefined);
 
         let appliedSummary: string | undefined;
 
-        if (resolvedTargetId && (data.revert || (data.changes && typeof data.changes === 'object'))) {
-          const targetBlock = currentPage.blocks.find((b) => b.id === resolvedTargetId);
-
-          if (data.revert && targetBlock) {
+        if (data.revert && revertTargetId) {
+          const targetBlock = activeBlocks.find((b) => b.id === revertTargetId);
+          if (targetBlock) {
             setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
             setHistoryFuture([]);
             setPages((prev) =>
@@ -1031,7 +1140,7 @@ export default function App() {
                   ? {
                       ...p,
                       blocks: p.blocks.map((b) =>
-                        b.id === resolvedTargetId
+                        b.id === revertTargetId
                           ? {
                               ...b,
                               text: b.originalText,
@@ -1047,25 +1156,44 @@ export default function App() {
                   : p,
               ),
             );
-            delete lastAiEditRef.current[resolvedTargetId];
-            lastCommittedStyleRef.current[resolvedTargetId] = {
+            delete lastAiEditRef.current[revertTargetId];
+            lastCommittedStyleRef.current[revertTargetId] = {
               style: { ...targetBlock.originalStyle },
               offsetXPt: 0,
               offsetYPt: 0,
             };
             appliedSummary = 'تمت استعادة الأصل';
-          } else if (targetBlock && data.changes) {
-            const c = data.changes as Record<string, any>;
-            const nextFont = typeof c.fontFamily === 'string' ? c.fontFamily : targetBlock.style.fontFamily;
-            const nextWeight = typeof c.fontWeight === 'number' ? c.fontWeight : targetBlock.style.fontWeight;
-            const nextItalic = typeof c.italic === 'boolean' ? c.italic : targetBlock.style.italic;
-
-            if (c.fontFamily !== undefined || c.fontWeight !== undefined || c.italic !== undefined) {
-              await ensureFontLoaded(nextFont, nextWeight, nextItalic);
+            if (revertTargetId !== selectedBlockId) {
+              setSelectedBlockId(revertTargetId);
             }
+          }
+        } else if (rawEdits.length > 0) {
+          // Preload all referenced fonts before applying
+          await Promise.all(
+            rawEdits.map((ed) => {
+              const tb = activeBlocks.find((b) => b.id === ed.targetBlockId);
+              if (!tb) return Promise.resolve();
+              const c = ed.changes;
+              if (c.fontFamily !== undefined || c.fontWeight !== undefined || c.italic !== undefined) {
+                return ensureFontLoaded(
+                  typeof c.fontFamily === 'string' ? c.fontFamily : tb.style.fontFamily,
+                  typeof c.fontWeight === 'number' ? c.fontWeight : tb.style.fontWeight,
+                  typeof c.italic === 'boolean' ? c.italic : tb.style.italic,
+                );
+              }
+              return Promise.resolve();
+            }),
+          );
 
+          const editMap = new Map<string, { changes: Record<string, any>; nextStyle: TextStyle; ox: number; oy: number }>();
+          const summaryParts: string[] = [];
+
+          for (const ed of rawEdits) {
+            const tb = activeBlocks.find((b) => b.id === ed.targetBlockId);
+            if (!tb) continue;
+            const c = ed.changes;
             const aiNextStyle: TextStyle = {
-              ...targetBlock.style,
+              ...tb.style,
               ...(c.fontFamily !== undefined ? { fontFamily: c.fontFamily } : {}),
               ...(c.fontSizePt !== undefined ? { fontSizePt: c.fontSizePt } : {}),
               ...(c.fontWeight !== undefined ? { fontWeight: c.fontWeight } : {}),
@@ -1079,44 +1207,20 @@ export default function App() {
               ...(c.blurPx !== undefined ? { blurPx: c.blurPx } : {}),
               ...(c.grainStrength !== undefined ? { grainStrength: c.grainStrength } : {}),
             };
-            const aiNextOx = c.offsetXPt !== undefined ? c.offsetXPt : targetBlock.offsetXPt;
-            const aiNextOy = c.offsetYPt !== undefined ? c.offsetYPt : targetBlock.offsetYPt;
+            const aiNextOx = c.offsetXPt !== undefined ? c.offsetXPt : tb.offsetXPt;
+            const aiNextOy = c.offsetYPt !== undefined ? c.offsetYPt : tb.offsetYPt;
 
-            // Remember AI's exact proposal so if the user adjusts it manually next, we learn the correction!
-            lastAiEditRef.current[resolvedTargetId] = {
+            editMap.set(ed.targetBlockId, { changes: c, nextStyle: aiNextStyle, ox: aiNextOx, oy: aiNextOy });
+            lastAiEditRef.current[ed.targetBlockId] = {
               style: { ...aiNextStyle },
               offsetXPt: aiNextOx,
               offsetYPt: aiNextOy,
             };
-            lastCommittedStyleRef.current[resolvedTargetId] = {
+            lastCommittedStyleRef.current[ed.targetBlockId] = {
               style: { ...aiNextStyle },
               offsetXPt: aiNextOx,
               offsetYPt: aiNextOy,
             };
-
-            setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
-            setHistoryFuture([]);
-            setPages((prev) =>
-              prev.map((p) =>
-                p.pageIndex === currentPageIndex
-                  ? {
-                      ...p,
-                      blocks: p.blocks.map((b) => {
-                        if (b.id !== resolvedTargetId) return b;
-                        return {
-                          ...b,
-                          ...(c.text !== undefined ? { text: c.text } : {}),
-                          ...(c.offsetXPt !== undefined ? { offsetXPt: c.offsetXPt } : {}),
-                          ...(c.offsetYPt !== undefined ? { offsetYPt: c.offsetYPt } : {}),
-                          ...(c.fitMode !== undefined ? { fitMode: c.fitMode } : {}),
-                          isCustomFit: c.direction !== undefined ? true : b.isCustomFit,
-                          style: aiNextStyle,
-                        };
-                      }),
-                    }
-                  : p,
-              ),
-            );
 
             const parts: string[] = [];
             if (c.text !== undefined) parts.push(`النص: ${c.text}`);
@@ -1130,13 +1234,43 @@ export default function App() {
             if (c.blurPx !== undefined) parts.push(`النعومة: ${c.blurPx}px`);
             if (c.grainStrength !== undefined) parts.push(`الملمس: ${Math.round(c.grainStrength * 100)}%`);
             if (c.offsetXPt !== undefined || c.offsetYPt !== undefined) {
-              parts.push(`الإزاحة: ${c.offsetXPt ?? targetBlock.offsetXPt}, ${c.offsetYPt ?? targetBlock.offsetYPt}pt`);
+              parts.push(`الإزاحة: ${aiNextOx}, ${aiNextOy}pt`);
             }
-            if (parts.length > 0) appliedSummary = parts.join(' · ');
+            if (parts.length > 0) summaryParts.push(parts.join(' · '));
           }
 
-          if (resolvedTargetId !== selectedBlockId) {
-            setSelectedBlockId(resolvedTargetId);
+          setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
+          setHistoryFuture([]);
+          setPages((prev) =>
+            prev.map((p) =>
+              p.pageIndex === currentPageIndex
+                ? {
+                    ...p,
+                    blocks: p.blocks.map((b) => {
+                      const upd = editMap.get(b.id);
+                      if (!upd) return b;
+                      const c = upd.changes;
+                      return {
+                        ...b,
+                        ...(c.text !== undefined ? { text: c.text } : {}),
+                        ...(c.offsetXPt !== undefined ? { offsetXPt: c.offsetXPt } : {}),
+                        ...(c.offsetYPt !== undefined ? { offsetYPt: c.offsetYPt } : {}),
+                        ...(c.fitMode !== undefined ? { fitMode: c.fitMode } : {}),
+                        isCustomFit: c.direction !== undefined ? true : b.isCustomFit,
+                        style: upd.nextStyle,
+                      };
+                    }),
+                  }
+                : p,
+            ),
+          );
+
+          if (summaryParts.length > 0) {
+            appliedSummary = summaryParts.join('\n');
+          }
+          const firstEditedId = rawEdits[0].targetBlockId;
+          if (firstEditedId !== selectedBlockId) {
+            setSelectedBlockId(firstEditedId);
           }
         }
 
@@ -1145,10 +1279,11 @@ export default function App() {
           {
             id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
             role: 'assistant',
-            text: data.reply || 'تم التحديث.',
+            text: data.reply || (rawEdits.length > 0 ? 'تم تطبيق التعديل.' : 'لم يتم إجراء أي تعديل.'),
             beforeThumb,
             afterThumb,
             appliedSummary,
+            error: data.applied === false && rawEdits.length === 0,
           },
         ]);
       } catch (err: any) {
@@ -1390,6 +1525,7 @@ export default function App() {
                 messages={agentMessages}
                 selectedBlock={selectedBlock}
                 isBusy={isAgentBusy}
+                busyText={agentBusyText}
                 hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
                 memory={aiMemory}
                 onClearMemory={() => {

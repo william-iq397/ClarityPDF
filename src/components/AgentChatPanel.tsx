@@ -33,6 +33,7 @@ interface AgentChatPanelProps {
   messages: AgentMessage[];
   selectedBlock: TextBlock | null;
   isBusy: boolean;
+  busyText?: string;
   hasScannedBlocks: boolean;
   memory: AiMemoryState;
   onClearMemory: () => void;
@@ -53,6 +54,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
   messages,
   selectedBlock,
   isBusy,
+  busyText,
   hasScannedBlocks,
   memory,
   onClearMemory,
@@ -333,7 +335,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
           <p className="text-[11px] text-[#6b7280] leading-snug">
             {hasScannedBlocks
               ? 'اختر أي نص، أو اطلب التعديل كتابياً أو صوتياً بالعربية أو الإنجليزية.'
-              : 'اضغط على مسح الصفحة أولاً، أو استخدم تحديد منطقة لاختيار حقل.'}
+              : 'اكتب طلبك مباشرةً وسيمسح المساعد الصفحة تلقائياً لتنفيذ التعديل.'}
           </p>
         )}
       </div>
@@ -354,7 +356,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
                 <button
                   key={prompt}
                   dir="auto"
-                  disabled={!hasScannedBlocks || isBusy}
+                  disabled={isBusy}
                   onClick={() => onSendText(prompt)}
                   className="w-full text-right px-3 py-2 rounded-lg border border-[#e5e7eb] hover:border-[#cbd5e1] hover:bg-[#f9fafb] text-xs text-[#374151] transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
                 >
@@ -387,7 +389,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
                 )}
                 <p className="whitespace-pre-wrap">{m.text}</p>
                 {m.appliedSummary && (
-                  <p className="mt-1.5 pt-1.5 border-t border-black/10 text-[10px] text-[#4b5563]">
+                  <p className="mt-1.5 pt-1.5 border-t border-black/10 text-[10px] text-[#4b5563] whitespace-pre-wrap">
                     {m.appliedSummary}
                   </p>
                 )}
@@ -416,7 +418,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
           <div className="flex items-end">
             <div className="rounded-xl bg-[#f3f4f6] px-3 py-2 text-xs text-[#4b5563] flex items-center gap-2">
               <div className="w-3 h-3 border-2 border-[#2563eb] border-t-transparent rounded-full animate-spin shrink-0" />
-              <span>جارٍ المقارنة والمطابقة…</span>
+              <span>{busyText || 'جارٍ المقارنة والمطابقة…'}</span>
               {onCancelBusy && (
                 <button
                   type="button"

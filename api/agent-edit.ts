@@ -32,6 +32,28 @@ const VALID_FONT_IDS = new Set([
   'noto-naskh-arabic',
 ]);
 
+const CHANGES_SCHEMA = {
+  type: 'object',
+  properties: {
+    text: { type: 'string' },
+    fontFamily: { type: 'string' },
+    fontSizePt: { type: 'number' },
+    fontWeight: { type: 'number' },
+    italic: { type: 'boolean' },
+    color: { type: 'string' },
+    align: { type: 'string', enum: ['left', 'center', 'right'] },
+    direction: { type: 'string', enum: ['ltr', 'rtl'] },
+    letterSpacingPt: { type: 'number' },
+    rotationDeg: { type: 'number' },
+    opacity: { type: 'number' },
+    blurPx: { type: 'number' },
+    grainStrength: { type: 'number' },
+    offsetXPt: { type: 'number' },
+    offsetYPt: { type: 'number' },
+    fitMode: { type: 'string', enum: ['auto', 'keep-size'] },
+  },
+};
+
 const AGENT_SCHEMA = {
   type: 'object',
   properties: {
@@ -41,40 +63,77 @@ const AGENT_SCHEMA = {
     },
     reply: {
       type: 'string',
-      description: 'Short, helpful confirmation describing what you changed or checked. Reply in Arabic if user wrote/spoke Arabic, English otherwise.',
+      description: 'Short, honest confirmation describing ONLY real edits included in targetBlockId/changes or edits[]. Reply in Arabic if user wrote/spoke Arabic, English otherwise.',
     },
     targetBlockId: {
       type: 'string',
-      description: 'ID of the block to modify (use selectedBlock.id if provided, or find the matching ID from pageBlocks). Omit if no edit requested.',
+      description: 'Exact ID from pageBlocks (or selectedBlock.id) for a single-block edit. Omit if using edits[] or if no valid match exists.',
     },
     revert: {
       type: 'boolean',
       description: 'Set true if the user asked to reset/restore the original text.',
     },
-    changes: {
-      type: 'object',
-      properties: {
-        text: { type: 'string' },
-        fontFamily: { type: 'string' },
-        fontSizePt: { type: 'number' },
-        fontWeight: { type: 'number' },
-        italic: { type: 'boolean' },
-        color: { type: 'string' },
-        align: { type: 'string', enum: ['left', 'center', 'right'] },
-        direction: { type: 'string', enum: ['ltr', 'rtl'] },
-        letterSpacingPt: { type: 'number' },
-        rotationDeg: { type: 'number' },
-        opacity: { type: 'number' },
-        blurPx: { type: 'number' },
-        grainStrength: { type: 'number' },
-        offsetXPt: { type: 'number' },
-        offsetYPt: { type: 'number' },
-        fitMode: { type: 'string', enum: ['auto', 'keep-size'] },
+    changes: CHANGES_SCHEMA,
+    edits: {
+      type: 'array',
+      description: 'Use when updating multiple related blocks in one request (for example: updating BOTH a receipt numeric total AND its written-out Arabic words line).',
+      items: {
+        type: 'object',
+        properties: {
+          targetBlockId: { type: 'string' },
+          changes: CHANGES_SCHEMA,
+        },
+        required: ['targetBlockId', 'changes'],
       },
     },
   },
   required: ['reply'],
 };
+
+function sanitizeChanges(raw: any): Record<string, any> {
+  const changes: Record<string, any> = {};
+  if (!raw || typeof raw !== 'object') return changes;
+  const c = raw;
+  if (typeof c.text === 'string') changes.text = c.text;
+  if (typeof c.fontFamily === 'string' && VALID_FONT_IDS.has(c.fontFamily)) {
+    changes.fontFamily = c.fontFamily;
+  }
+  if (typeof c.fontSizePt === 'number' && Number.isFinite(c.fontSizePt)) {
+    changes.fontSizePt = Number(clamp(c.fontSizePt, 5, 120).toFixed(1));
+  }
+  if (typeof c.fontWeight === 'number' && Number.isFinite(c.fontWeight)) {
+    changes.fontWeight = clamp(Math.round(c.fontWeight / 100) * 100, 300, 800);
+  }
+  if (typeof c.italic === 'boolean') changes.italic = c.italic;
+  if (typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color.trim())) {
+    changes.color = c.color.trim().toLowerCase();
+  }
+  if (c.align === 'left' || c.align === 'center' || c.align === 'right') changes.align = c.align;
+  if (c.direction === 'ltr' || c.direction === 'rtl') changes.direction = c.direction;
+  if (typeof c.letterSpacingPt === 'number' && Number.isFinite(c.letterSpacingPt)) {
+    changes.letterSpacingPt = Number(clamp(c.letterSpacingPt, -4, 8).toFixed(2));
+  }
+  if (typeof c.rotationDeg === 'number' && Number.isFinite(c.rotationDeg)) {
+    changes.rotationDeg = Number(clamp(c.rotationDeg, -45, 45).toFixed(2));
+  }
+  if (typeof c.opacity === 'number' && Number.isFinite(c.opacity)) {
+    changes.opacity = Number(clamp(c.opacity, 0.3, 1).toFixed(2));
+  }
+  if (typeof c.blurPx === 'number' && Number.isFinite(c.blurPx)) {
+    changes.blurPx = Number(clamp(c.blurPx, 0, 1.5).toFixed(2));
+  }
+  if (typeof c.grainStrength === 'number' && Number.isFinite(c.grainStrength)) {
+    changes.grainStrength = Number(clamp(c.grainStrength, 0, 1).toFixed(2));
+  }
+  if (typeof c.offsetXPt === 'number' && Number.isFinite(c.offsetXPt)) {
+    changes.offsetXPt = Number(clamp(c.offsetXPt, -40, 40).toFixed(1));
+  }
+  if (typeof c.offsetYPt === 'number' && Number.isFinite(c.offsetYPt)) {
+    changes.offsetYPt = Number(clamp(c.offsetYPt, -40, 40).toFixed(1));
+  }
+  if (c.fitMode === 'auto' || c.fitMode === 'keep-size') changes.fitMode = c.fitMode;
+  return changes;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -153,6 +212,24 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       return;
     }
 
+    const safeBlocks = Array.isArray(pageBlocks) ? pageBlocks.slice(0, 120) : [];
+    const validBlockIds = new Set<string>();
+    for (const b of safeBlocks) {
+      if (b && typeof b.id === 'string' && b.id) validBlockIds.add(b.id);
+    }
+    if (selectedBlock && typeof selectedBlock.id === 'string' && selectedBlock.id) {
+      validBlockIds.add(selectedBlock.id);
+    }
+
+    // Hard honesty guard: never let the model pretend to edit an unscanned page with zero blocks
+    if (validBlockIds.size === 0) {
+      res.status(200).json({
+        applied: false,
+        reply: 'لم يتم اكتشاف نصوص في هذه الصفحة بعد. اضغط على «مسح الصفحة» أو استخدم «تحديد منطقة» أولاً ثم أعد الطلب.',
+      });
+      return;
+    }
+
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
@@ -189,7 +266,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
     const contextSummary = JSON.stringify({
       selectedBlock: selectedBlock ?? null,
-      pageBlocks: Array.isArray(pageBlocks) ? pageBlocks.slice(0, 80) : [],
+      pageBlocks: safeBlocks,
       availableFonts: Array.from(VALID_FONT_IDS),
       userLearnedMemory: learnedProfile && typeof learnedProfile === 'object' ? learnedProfile : null,
     });
@@ -203,24 +280,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
     const systemInstruction = `You are a precision PDF typography & visual retouching agent inside ClarityPDF.
 You understand BOTH Arabic and English (typed or spoken voice messages). ALWAYS reply in the same language the user used.
+CRITICAL HONESTY RULE:
+- You can ONLY edit blocks whose exact "id" exists in "pageBlocks" or "selectedBlock".
+- NEVER claim in "reply" that you modified, changed, or updated anything unless you actually output a valid existing "targetBlockId" with non-empty "changes" (or valid items in "edits[]", or revert=true).
+- If no matching text block exists in "pageBlocks", clearly tell the user you could not find that field and ask them to select it with "تحديد منطقة".
 Your job:
-1. USE LEARNED USER MEMORY FIRST (never start from zero when "userLearnedMemory" is present):
-   - Follow "userLearnedMemory.scriptPreferences" for the matching script ("arabic", "digits", "latin", "mixed") as your smart starting baseline (preferredFont, avgWeight, avgBlurPx, avgGrainStrength, avgOpacity, avgLetterSpacingPt, avgOffsetXPt/avgOffsetYPt).
-   - Explicitly avoid repeating mistakes listed in "userLearnedMemory.recentAiCorrections" (for example, if the user previously corrected fontWeight from 500 to 400 or fontFamily from amiri to noto-naskh-arabic, respect that learned preference unless the BEFORE image clearly demands otherwise).
+1. USE LEARNED USER MEMORY FIRST (when "userLearnedMemory" is present):
+   - Follow "userLearnedMemory.scriptPreferences" for the matching script ("arabic", "digits", "latin", "mixed") as your smart starting baseline.
+   - Avoid repeating mistakes listed in "userLearnedMemory.recentAiCorrections".
    - Honor "userLearnedMemory.userStylePreferences" and reference "userLearnedMemory.recentExamples".
-2. If the user asks to change text/numbers (e.g. "change 2024 to 2026", "غيّر التاريخ إلى ٢٠٢٦"), set targetBlockId and changes.text accurately (preserving Arabic-Indic digits ٠-٩ vs Western 0-9 as requested).
-3. Whenever IMAGE 1 (BEFORE/ORIGINAL) and IMAGE 2 (AFTER/CURRENT) are provided, CAREFULLY compare them pixel-by-pixel like an expert print retoucher:
-   - Stroke thickness (fontWeight: 300/400/500/600/700 — use 300 or 400 if AFTER looks thicker/bolder than BEFORE!)
-   - Font shape (fontFamily: prefer "noto-naskh-arabic" or "noto-sans-arabic" or "ibm-plex-arabic" or "tajawal" for smoother even Arabic digits; "amiri" only if BEFORE has tall classical flared Naskh wedges; "times-serif", "source-serif", "arial-helvetica", "dm-sans", "ibm-plex-mono" for Latin)
-   - Ink darkness / contrast (color hex like "#0b0b09" or "#11120e" if AFTER looks faded/gray compared to BEFORE; opacity: 0.35..1)
-   - Glyph size (fontSizePt: adjust precisely by ±0.3 to ±2pt if AFTER is taller/shorter than BEFORE)
-   - Letter spacing (letterSpacingPt: negative like -0.3 to -1.5 if AFTER digits are too spread out, positive if too cramped — NEVER add letterSpacing on joined Arabic letters!)
-   - Baseline / horizontal shift (offsetXPt / offsetYPt in PDF points: nudge carefully so AFTER lines up with adjacent words like "الاول")
-   - Tilt / skew angle (rotationDeg: match the slope of the neighboring original line in degrees, e.g. 0, 1.5, 2.5, -1.5)
-   - Edge sharpness vs scan softness (blurPx: 0 to 0.8; lower if AFTER looks muddier/blurrier than BEFORE)
-   - Paper grain blend (grainStrength: 0 to 1)
+2. TEXT / NUMBER EDITS:
+   - Match the block's EXACT digit style (Arabic-Indic ٠-٩ vs Western 0-9).
+   - If the user asks to change a receipt/invoice total (e.g. "غير المجموع الى 600 الف") AND both a numeric total block (e.g. "٣٧٧,١٥٠") AND a written-out Arabic words block (e.g. "فقط ثلاثمائة وسبعة وسبعون ألفاً...") exist in pageBlocks, use the "edits" array to update BOTH blocks consistently (e.g. "٦٠٠,٠٠٠" and "فقط ستمائة ألف دينار لاغير").
+   - Otherwise, set "targetBlockId" and "changes" for a single block edit.
+3. VISUAL MATCHING when IMAGE 1 (BEFORE/ORIGINAL) and IMAGE 2 (AFTER/CURRENT) are provided:
+   - Compare stroke thickness (fontWeight 300-700), fontFamily, color/opacity, fontSizePt, letterSpacingPt (NEVER add spacing on joined Arabic letters), offsetXPt/offsetYPt, rotationDeg, blurPx (0-0.8), grainStrength (0-1).
 4. Return ONLY valid properties you actually want to change inside "changes". Do NOT touch unrelated fields.
-5. Keep "reply" brief, direct, and friendly (1–2 sentences). If audio was sent, put the exact transcription in "transcript".`;
+5. Keep "reply" brief, honest, and friendly (1–2 sentences). If audio was sent, put the exact transcription in "transcript".`;
 
     const interaction = await withTimeout(
       ai.interactions.create({
@@ -248,55 +324,48 @@ Your job:
     }
 
     const parsed = JSON.parse(rawText);
-    const changes: Record<string, any> = {};
-    if (parsed.changes && typeof parsed.changes === 'object') {
-      const c = parsed.changes;
-      if (typeof c.text === 'string') changes.text = c.text;
-      if (typeof c.fontFamily === 'string' && VALID_FONT_IDS.has(c.fontFamily)) {
-        changes.fontFamily = c.fontFamily;
+
+    const validatedEdits: Array<{ targetBlockId: string; changes: Record<string, any> }> = [];
+    if (Array.isArray(parsed.edits)) {
+      for (const item of parsed.edits) {
+        if (!item || typeof item.targetBlockId !== 'string') continue;
+        if (!validBlockIds.has(item.targetBlockId)) continue;
+        const clean = sanitizeChanges(item.changes);
+        if (Object.keys(clean).length > 0) {
+          validatedEdits.push({ targetBlockId: item.targetBlockId, changes: clean });
+        }
       }
-      if (typeof c.fontSizePt === 'number' && Number.isFinite(c.fontSizePt)) {
-        changes.fontSizePt = Number(clamp(c.fontSizePt, 5, 120).toFixed(1));
-      }
-      if (typeof c.fontWeight === 'number' && Number.isFinite(c.fontWeight)) {
-        changes.fontWeight = clamp(Math.round(c.fontWeight / 100) * 100, 300, 800);
-      }
-      if (typeof c.italic === 'boolean') changes.italic = c.italic;
-      if (typeof c.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(c.color.trim())) {
-        changes.color = c.color.trim().toLowerCase();
-      }
-      if (c.align === 'left' || c.align === 'center' || c.align === 'right') changes.align = c.align;
-      if (c.direction === 'ltr' || c.direction === 'rtl') changes.direction = c.direction;
-      if (typeof c.letterSpacingPt === 'number' && Number.isFinite(c.letterSpacingPt)) {
-        changes.letterSpacingPt = Number(clamp(c.letterSpacingPt, -4, 8).toFixed(2));
-      }
-      if (typeof c.rotationDeg === 'number' && Number.isFinite(c.rotationDeg)) {
-        changes.rotationDeg = Number(clamp(c.rotationDeg, -45, 45).toFixed(2));
-      }
-      if (typeof c.opacity === 'number' && Number.isFinite(c.opacity)) {
-        changes.opacity = Number(clamp(c.opacity, 0.3, 1).toFixed(2));
-      }
-      if (typeof c.blurPx === 'number' && Number.isFinite(c.blurPx)) {
-        changes.blurPx = Number(clamp(c.blurPx, 0, 1.5).toFixed(2));
-      }
-      if (typeof c.grainStrength === 'number' && Number.isFinite(c.grainStrength)) {
-        changes.grainStrength = Number(clamp(c.grainStrength, 0, 1).toFixed(2));
-      }
-      if (typeof c.offsetXPt === 'number' && Number.isFinite(c.offsetXPt)) {
-        changes.offsetXPt = Number(clamp(c.offsetXPt, -40, 40).toFixed(1));
-      }
-      if (typeof c.offsetYPt === 'number' && Number.isFinite(c.offsetYPt)) {
-        changes.offsetYPt = Number(clamp(c.offsetYPt, -40, 40).toFixed(1));
-      }
-      if (c.fitMode === 'auto' || c.fitMode === 'keep-size') changes.fitMode = c.fitMode;
+    }
+
+    const singleChanges = sanitizeChanges(parsed.changes);
+    const singleTargetId =
+      typeof parsed.targetBlockId === 'string' && validBlockIds.has(parsed.targetBlockId)
+        ? parsed.targetBlockId
+        : undefined;
+
+    if (validatedEdits.length === 0 && singleTargetId && Object.keys(singleChanges).length > 0) {
+      validatedEdits.push({ targetBlockId: singleTargetId, changes: singleChanges });
+    }
+
+    const isRevert = Boolean(parsed.revert && (singleTargetId || (selectedBlock && validBlockIds.has(selectedBlock.id))));
+    const applied = isRevert || validatedEdits.length > 0;
+
+    // Never return a fake success reply if no real block change was validated
+    let reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : '';
+    if (!applied && /(تم تعديل|قمت بتعديل|تم تغيير|قمت بتغيير|تم التحديث|updated|changed)/i.test(reply)) {
+      reply = 'لم أتمكن من تحديد النص المطلوب داخل الصفحة لتعديله. جرّب اختياره بأداة «تحديد منطقة» أو النقر عليه أولاً.';
+    } else if (!reply) {
+      reply = applied ? 'تم تطبيق التعديل.' : 'لم يتم إجراء أي تعديل.';
     }
 
     res.status(200).json({
       transcript: typeof parsed.transcript === 'string' ? parsed.transcript.trim() : undefined,
-      reply: typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : 'تم التحديث.',
-      targetBlockId: typeof parsed.targetBlockId === 'string' ? parsed.targetBlockId : undefined,
-      revert: Boolean(parsed.revert),
-      changes: Object.keys(changes).length > 0 ? changes : undefined,
+      reply,
+      applied,
+      targetBlockId: validatedEdits[0]?.targetBlockId ?? singleTargetId,
+      revert: isRevert,
+      changes: validatedEdits[0]?.changes,
+      edits: validatedEdits.length > 0 ? validatedEdits : undefined,
     });
   } catch (err: any) {
     const status = err?.status || err?.statusCode;
