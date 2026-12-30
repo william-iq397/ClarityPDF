@@ -1,5 +1,5 @@
-import type { BoundingBoxNorm, TextBlock } from '../types/pdf';
-import { getFontCssFamily } from './fonts';
+import type { BoundingBoxNorm, BrushStroke, TextBlock } from '../types/pdf';
+import { containsArabicLetters, getFontCssFamily, isPureArabicDigits } from './fonts';
 
 interface RGB {
   r: number;
@@ -370,9 +370,74 @@ function measureDeSkewedInkHeight(
   }
   if (ys.length < 10) return Math.max(6, sh * 0.72);
   ys.sort((a, b) => a - b);
-  const pLow = ys[Math.floor(ys.length * 0.02)];
-  const pHigh = ys[Math.floor(ys.length * 0.98)];
+  const pLow = ys[Math.floor(ys.length * 0.03)];
+  const pHigh = ys[Math.floor(ys.length * 0.97)];
   return Math.max(6, pHigh - pLow);
+}
+
+/**
+ * Measures tight ink width, height, and stroke fill ratio (heaviness) along the de-skewed line axis.
+ */
+function measureOriginalInkMetrics(
+  pageCanvas: HTMLCanvasElement,
+  box: BoundingBoxNorm,
+  avgBg: RGB,
+  angleDeg: number,
+): { inkWidthPx: number; inkHeightPx: number; inkAreaRatio: number } {
+  const ctx = pageCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { inkWidthPx: 20, inkHeightPx: 14, inkAreaRatio: 0.25 };
+  const cw = pageCanvas.width;
+  const ch = pageCanvas.height;
+  const bx = clamp(Math.floor(box.x * cw), 0, cw - 2);
+  const by = clamp(Math.floor(box.y * ch), 0, ch - 2);
+  const bw = clamp(Math.ceil(box.w * cw), 4, cw - bx);
+  const bh = clamp(Math.ceil(box.h * ch), 4, ch - by);
+  const data = ctx.getImageData(bx, by, bw, bh).data;
+
+  const bgLum = luminance(avgBg.r, avgBg.g, avgBg.b);
+  const darkOnLight = bgLum > 110;
+  const rad = (-angleDeg * Math.PI) / 180;
+  const sinA = Math.sin(rad);
+  const cosA = Math.cos(rad);
+
+  const xs: number[] = [];
+  const ys: number[] = [];
+  let inkWeightSum = 0;
+  let totalSampled = 0;
+  const step = Math.max(1, Math.floor(Math.min(bw, bh) / 48));
+
+  for (let y = 0; y < bh; y += step) {
+    for (let x = 0; x < bw; x += step) {
+      totalSampled++;
+      const i = (y * bw + x) * 4;
+      const lum = luminance(data[i], data[i + 1], data[i + 2]);
+      const diff = darkOnLight ? bgLum - lum : lum - bgLum;
+      if (diff > 34) {
+        const rx = (x - bw / 2) * cosA - (y - bh / 2) * sinA;
+        const ry = (x - bw / 2) * sinA + (y - bh / 2) * cosA;
+        xs.push(rx);
+        ys.push(ry);
+        inkWeightSum += clamp(diff / Math.max(40, darkOnLight ? bgLum : 255 - bgLum), 0.2, 1);
+      }
+    }
+  }
+
+  if (xs.length < 6 || ys.length < 6 || totalSampled === 0) {
+    return { inkWidthPx: bw * 0.9, inkHeightPx: bh * 0.72, inkAreaRatio: 0.25 };
+  }
+
+  xs.sort((a, b) => a - b);
+  ys.sort((a, b) => a - b);
+  const xLo = xs[Math.floor(xs.length * 0.02)];
+  const xHi = xs[Math.floor(xs.length * 0.98)];
+  const yLo = ys[Math.floor(ys.length * 0.03)];
+  const yHi = ys[Math.floor(ys.length * 0.97)];
+  const inkW = Math.max(4, xHi - xLo);
+  const inkH = Math.max(6, yHi - yLo);
+  const tightAreaInSamples = (inkW * inkH) / Math.max(1, step * step);
+  const inkAreaRatio = clamp(inkWeightSum / Math.max(1, tightAreaInSamples), 0.08, 0.78);
+
+  return { inkWidthPx: inkW, inkHeightPx: inkH, inkAreaRatio };
 }
 
 /**
@@ -931,7 +996,9 @@ export function renderEditedBlockPatch(
 
   // On scanned/photographed PDFs, render the text at 1.0x NATIVE pixel pitch so edges match
   // the real camera/JPEG softness of adjacent unedited lines (no "brand new vector" contrast!).
-  const renderScale = metrics.isPhotoOrScan ? 1.0 : Math.max(1.0, dpiScale);
+  // For native digital PDFs, stay razor sharp even on tinted table cells!
+  const isPhotoRender = block.source !== 'native' && metrics.isPhotoOrScan;
+  const renderScale = isPhotoRender ? 1.0 : Math.max(1.0, dpiScale);
 
   const outW = Math.max(2, Math.ceil(patchWBase * renderScale));
   const outH = Math.max(2, Math.ceil(patchHBase * renderScale));
@@ -954,7 +1021,12 @@ export function renderEditedBlockPatch(
 
   const maxAllowedWidthScaled = Math.max(baseW * renderScale, 10);
   let horizontalScale = 1;
-  if (block.fitMode === 'auto' && maxLineWidthScaled > maxAllowedWidthScaled * 1.04) {
+  // Only auto-shrink/squish when the user ACTUALLY changed the text to something noticeably wider
+  if (
+    block.fitMode === 'auto' &&
+    block.text !== block.originalText &&
+    maxLineWidthScaled > maxAllowedWidthScaled * 1.08
+  ) {
     const ratio = maxAllowedWidthScaled / maxLineWidthScaled;
     if (ratio >= 0.85) {
       horizontalScale = ratio;
@@ -1013,8 +1085,8 @@ export function renderEditedBlockPatch(
   }
   tctx.restore();
 
-  // 3. Match subtle camera JPEG bright halo ONLY (without thickening the dark stroke core!)
-  if (metrics.isPhotoOrScan && metrics.estimatedHaloStrength > 0.12 && block.style.grainStrength > 0.15) {
+  // 3. Match subtle camera JPEG bright halo ONLY on scanned/photo PDFs
+  if (isPhotoRender && metrics.estimatedHaloStrength > 0.12 && block.style.grainStrength > 0.15) {
     const haloCanvas = document.createElement('canvas');
     haloCanvas.width = outW;
     haloCanvas.height = outH;
@@ -1041,8 +1113,8 @@ export function renderEditedBlockPatch(
   ctx.drawImage(textLayer, 0, 0);
   ctx.restore();
 
-  // 5. Add authentic camera grain modulation across the freshly drawn ink pixels
-  if (metrics.isPhotoOrScan && block.style.grainStrength > 0.05) {
+  // 5. Add authentic camera grain modulation ONLY on scanned/photo PDFs when enabled
+  if (isPhotoRender && block.style.grainStrength > 0.05) {
     const imgData = ctx.getImageData(0, 0, outW, outH);
     const tData = textLayer.getContext('2d')!.getImageData(0, 0, outW, outH).data;
     const d = imgData.data;
@@ -1090,6 +1162,229 @@ export function calibrateExactFontSizePt(
 }
 
 /**
+ * Compares candidate font weights & rendered metrics directly against the original box pixels
+ * so the initial extracted style closely matches the original stroke heaviness, height, and span.
+ */
+export function autoCalibrateStyleToOriginal(
+  pageCanvas: HTMLCanvasElement,
+  box: BoundingBoxNorm,
+  text: string,
+  fontFamilyId: string,
+  candidateWeight: number,
+  italic: boolean,
+  avgBg: RGB,
+  angleDeg: number,
+  pageHeightPt: number,
+  isPhotoOrScan: boolean,
+): { fontWeight: number; fontSizePt: number; letterSpacingPt: number } {
+  const firstLine = (text || '').split(/\r?\n/)[0]?.trim() || text || '٢٠٢٤';
+  const lineCount = Math.max(1, (text || '').split(/\r?\n/).length);
+  const orig = measureOriginalInkMetrics(pageCanvas, box, avgBg, angleDeg);
+  const targetLineInkH = orig.inkHeightPx / lineCount;
+  const cssFamily = getFontCssFamily(fontFamilyId);
+
+  const weights = isPhotoOrScan ? [300, 400, 500, 600] : [300, 400, 500, 600, 700];
+  let bestWeight = clamp(Math.round(candidateWeight / 100) * 100, 300, isPhotoOrScan ? 600 : 700);
+  let bestScore = Infinity;
+  let bestRefInkH = 44;
+  let bestRefInkW = 80;
+
+  const refPx = 64;
+  const c = document.createElement('canvas');
+  c.width = 960;
+  c.height = 180;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+
+  if (ctx) {
+    for (const w of weights) {
+      ctx.clearRect(0, 0, c.width, c.height);
+      ctx.font = `${italic ? 'italic ' : ''}${w} ${refPx}px ${cssFamily}`;
+      ctx.fillStyle = '#000000';
+      ctx.textBaseline = 'middle';
+      ctx.textAlign = 'left';
+      const sample = firstLine.slice(0, 18);
+      ctx.fillText(sample, 16, 90);
+
+      const d = ctx.getImageData(0, 0, c.width, c.height).data;
+      let minX = c.width;
+      let maxX = 0;
+      let minY = c.height;
+      let maxY = 0;
+      let alphaSum = 0;
+
+      for (let y = 0; y < c.height; y++) {
+        for (let x = 0; x < c.width; x++) {
+          const a = d[(y * c.width + x) * 4 + 3];
+          if (a > 64) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+            alphaSum += a / 255;
+          }
+        }
+      }
+
+      if (maxX <= minX || maxY <= minY) continue;
+      const rw = maxX - minX + 1;
+      const rh = maxY - minY + 1;
+      const areaRatio = alphaSum / (rw * rh);
+
+      // Balance stroke-heaviness match against gentle prior toward OCR's weight hint
+      const densityDiff = Math.abs(areaRatio - orig.inkAreaRatio);
+      const weightPrior = Math.abs(w - candidateWeight) / 1400;
+      const score = densityDiff + weightPrior;
+
+      if (score < bestScore) {
+        bestScore = score;
+        bestWeight = w;
+        bestRefInkH = rh;
+        bestRefInkW = rw;
+      }
+    }
+  }
+
+  const fontSizePt = calibrateExactFontSizePt(
+    firstLine,
+    bestWeight,
+    italic,
+    fontFamilyId,
+    targetLineInkH,
+    pageCanvas.height,
+    pageHeightPt,
+  );
+
+  // Calibrate gentle letterSpacing ONLY on non-joining scripts (digits or Latin, NEVER Arabic words!)
+  let letterSpacingPt = 0;
+  const isNonJoining =
+    lineCount === 1 &&
+    firstLine.length >= 2 &&
+    !containsArabicLetters(firstLine) &&
+    (isPureArabicDigits(firstLine) || /^[A-Za-z0-9\s/\-.:,]+$/.test(firstLine));
+
+  if (isNonJoining && bestRefInkH > 10 && bestRefInkW > 10) {
+    const scaleFactor = targetLineInkH / bestRefInkH;
+    const expectedRenderedW = bestRefInkW * scaleFactor;
+    const deltaPx = orig.inkWidthPx - expectedRenderedW;
+    const ptPerPx = pageHeightPt / Math.max(1, pageCanvas.height);
+    const perGapPt = (deltaPx / Math.max(1, firstLine.length - 1)) * ptPerPx;
+    if (Math.abs(perGapPt) >= 0.15) {
+      letterSpacingPt = Number(clamp(perGapPt, -1.5, 1.5).toFixed(2));
+    }
+  }
+
+  return { fontWeight: bestWeight, fontSizePt, letterSpacingPt };
+}
+
+/**
+ * Draws freehand background color brush strokes onto a canvas context at the exact page scale.
+ */
+export function renderBrushStrokesToCanvas(
+  ctx: CanvasRenderingContext2D,
+  strokes: BrushStroke[] | undefined,
+  canvasW: number,
+  canvasH: number,
+  pageWidthPt: number,
+  layerFilter?: 'below' | 'above',
+): void {
+  if (!strokes || strokes.length === 0) return;
+  const displayRefW = Math.max(1, pageWidthPt * 1.333);
+  const thicknessScale = canvasW / displayRefW;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const stroke of strokes) {
+    if (layerFilter && stroke.layer !== layerFilter) continue;
+    if (!stroke.points || stroke.points.length === 0) continue;
+
+    ctx.strokeStyle = stroke.color;
+    ctx.lineWidth = Math.max(1, stroke.thicknessPx * thicknessScale);
+    ctx.beginPath();
+    const p0 = stroke.points[0];
+    ctx.moveTo(p0.x * canvasW, p0.y * canvasH);
+    if (stroke.points.length === 1) {
+      ctx.lineTo(p0.x * canvasW + 0.01, p0.y * canvasH + 0.01);
+    } else {
+      for (let i = 1; i < stroke.points.length; i++) {
+        const pt = stroke.points[i];
+        ctx.lineTo(pt.x * canvasW, pt.y * canvasH);
+      }
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Renders a single brush stroke to a tightly cropped transparent PNG canvas
+ * for lossless surgical stamping onto vector PDFs via pdf-lib.
+ */
+export function renderSingleBrushStrokePatch(
+  stroke: BrushStroke,
+  pageCanvasW: number,
+  pageCanvasH: number,
+  pageWidthPt: number,
+): RenderedPatch | null {
+  if (!stroke.points || stroke.points.length === 0) return null;
+  const displayRefW = Math.max(1, pageWidthPt * 1.333);
+  const scale = pageCanvasW / displayRefW;
+  const strokeW = Math.max(1.5, stroke.thicknessPx * scale);
+  const pad = Math.ceil(strokeW * 0.8 + 2);
+
+  let minX = pageCanvasW;
+  let maxX = 0;
+  let minY = pageCanvasH;
+  let maxY = 0;
+  for (const p of stroke.points) {
+    const px = p.x * pageCanvasW;
+    const py = p.y * pageCanvasH;
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+  }
+
+  const sx = clamp(Math.floor(minX - pad), 0, pageCanvasW - 2);
+  const sy = clamp(Math.floor(minY - pad), 0, pageCanvasH - 2);
+  const ex = clamp(Math.ceil(maxX + pad), sx + 2, pageCanvasW);
+  const ey = clamp(Math.ceil(maxY + pad), sy + 2, pageCanvasH);
+  const pw = ex - sx;
+  const ph = ey - sy;
+
+  const c = document.createElement('canvas');
+  c.width = pw;
+  c.height = ph;
+  const ctx = c.getContext('2d')!;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = stroke.color;
+  ctx.lineWidth = strokeW;
+  ctx.beginPath();
+  ctx.moveTo(stroke.points[0].x * pageCanvasW - sx, stroke.points[0].y * pageCanvasH - sy);
+  if (stroke.points.length === 1) {
+    ctx.lineTo(
+      stroke.points[0].x * pageCanvasW - sx + 0.01,
+      stroke.points[0].y * pageCanvasH - sy + 0.01,
+    );
+  } else {
+    for (let i = 1; i < stroke.points.length; i++) {
+      ctx.lineTo(stroke.points[i].x * pageCanvasW - sx, stroke.points[i].y * pageCanvasH - sy);
+    }
+  }
+  ctx.stroke();
+
+  return {
+    canvas: c,
+    normX: sx / pageCanvasW,
+    normY: sy / pageCanvasH,
+    normW: pw / pageCanvasW,
+    normH: ph / pageCanvasH,
+  };
+}
+
+/**
  * Captures zoomed BEFORE (original unmodified) and AFTER (current live edited) context crops
  * around a block so the AI visual agent can directly compare stroke thickness, shape,
  * darkness, tilt, spacing, and alignment against neighboring original words.
@@ -1098,6 +1393,8 @@ export function captureBeforeAfterCrops(
   pageCanvas: HTMLCanvasElement,
   block: TextBlock,
   pageHeightPt: number,
+  brushStrokes?: BrushStroke[],
+  pageWidthPt?: number,
 ): { beforeDataUrl: string; afterDataUrl: string } {
   const cw = pageCanvas.width;
   const ch = pageCanvas.height;
@@ -1121,12 +1418,15 @@ export function captureBeforeAfterCrops(
   beforeCanvas.height = outH;
   beforeCanvas.getContext('2d')!.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
 
-  // Composite live edited patch onto a temp copy of pageCanvas
+  // Composite live edited patch (+ brush strokes) onto a temp copy of pageCanvas
   const composite = document.createElement('canvas');
   composite.width = cw;
   composite.height = ch;
   const cctx = composite.getContext('2d')!;
   cctx.drawImage(pageCanvas, 0, 0);
+  if (brushStrokes && pageWidthPt) {
+    renderBrushStrokesToCanvas(cctx, brushStrokes, cw, ch, pageWidthPt, 'below');
+  }
   const patch = renderEditedBlockPatch(pageCanvas, block, pageHeightPt, 1.5);
   cctx.drawImage(
     patch.canvas,
@@ -1135,6 +1435,9 @@ export function captureBeforeAfterCrops(
     patch.normW * cw,
     patch.normH * ch,
   );
+  if (brushStrokes && pageWidthPt) {
+    renderBrushStrokesToCanvas(cctx, brushStrokes, cw, ch, pageWidthPt, 'above');
+  }
 
   const afterCanvas = document.createElement('canvas');
   afterCanvas.width = outW;

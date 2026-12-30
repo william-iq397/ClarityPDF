@@ -114,9 +114,20 @@ export const FONT_OPTIONS: FontOption[] = [
 ];
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const ARABIC_DIGITS_ONLY_REGEX = /^[\u0660-\u0669\u06F0-\u06F9\s/\-.:,،]+$/;
+const ARABIC_LETTERS_REGEX = /[\u0621-\u064A\u066E-\u06D3\u06FA-\u06FC\uFB50-\uFDFF\uFE70-\uFEFF]/;
 
 export function containsArabic(text: string): boolean {
   return ARABIC_CHAR_REGEX.test(text);
+}
+
+export function containsArabicLetters(text: string): boolean {
+  return ARABIC_LETTERS_REGEX.test(text);
+}
+
+export function isPureArabicDigits(text: string): boolean {
+  const trimmed = text.trim();
+  return trimmed.length > 0 && ARABIC_DIGITS_ONLY_REGEX.test(trimmed);
 }
 
 export function detectDirection(text: string): TextDirection {
@@ -206,15 +217,17 @@ export function matchFontFromPdfName(
     if (lower.includes('plex')) {
       return { fontFamily: 'ibm-plex-arabic', fontCategory: 'arabic_sans', fontWeight, italic };
     }
+    if (lower.includes('amiri')) {
+      return { fontFamily: 'amiri', fontCategory: 'arabic_naskh', fontWeight, italic };
+    }
     if (
-      lower.includes('amiri') ||
       lower.includes('naskh') ||
       lower.includes('traditional') ||
       lower.includes('simplified') ||
       lower.includes('serif') ||
       lower.includes('times')
     ) {
-      return { fontFamily: 'amiri', fontCategory: 'arabic_naskh', fontWeight, italic };
+      return { fontFamily: 'noto-naskh-arabic', fontCategory: 'arabic_naskh', fontWeight, italic };
     }
     return { fontFamily: 'noto-sans-arabic', fontCategory: 'arabic_sans', fontWeight, italic };
   }

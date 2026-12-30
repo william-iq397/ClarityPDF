@@ -87,19 +87,39 @@ const ANALYSIS_SCHEMA = {
   required: ['scan', 'blur', 'grain', 'blocks'],
 };
 
-async function withRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function withRetry<T>(fn: () => Promise<T>, maxRetries = 1): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
       return await fn();
     } catch (err: any) {
       lastError = err;
+      const msg = String(err?.message || '').toLowerCase();
+      if (msg.includes('timed out') || msg.includes('مهلة') || msg.includes('abort')) {
+        throw err;
+      }
       const status = err?.status || err?.statusCode || err?.code;
-      const isRetryable = status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+      const isRetryable = status === 429 || status === 502 || status === 503;
       if (!isRetryable || attempt === maxRetries) {
         throw err;
       }
-      const delayMs = 600 * Math.pow(2, attempt);
+      const delayMs = 450 * Math.pow(2, attempt);
       await new Promise((r) => setTimeout(r, delayMs));
     }
   }
@@ -147,40 +167,63 @@ async function startServer() {
 
       const systemInstruction =
         mode === 'region'
-          ? 'Extract verbatim visible text (preserve Arabic, English, Arabic-Indic ٠-٩ vs 0-9 digits strictly) inside this cropped PDF region. Include EVERY visible digit/letter on both ends in box_2d [ymin,xmin,ymax,xmax] 0-1000. Return dir (r=rtl, l=ltr), font, wt (300-800), it (italic), al (l/c/r), rot (line tilt angle in degrees if sloped), scan (bool), blur (0-1), grain (0-1).'
-          : 'Precision OCR for PDF editing. Extract each distinct editable value, date, number, label, or line. CRITICAL: Split labels from values into SEPARATE blocks (e.g. "التاريخ :" separate from "٢٠٢٤/١٢/٨", "No :" separate from "31015382"). Make box_2d [ymin,xmin,ymax,xmax] 0-1000 tightly hug ONLY the characters of that block (include every digit/letter inside that line, zero extra vertical padding into neighboring lines). Preserve Arabic & digits verbatim. Fields: dir (r=rtl, l=ltr), font (sans/serif/mono/arabic_naskh/arabic_sans/arabic_display/handwritten), wt (300-800), it (bool), al (l/c/r), rot (skew degrees if tilted). Page flags: scan (bool), blur (0-1), grain (0-1).';
+          ? 'OCR this cropped PDF region verbatim (preserve Arabic, English, Arabic-Indic ٠-٩ vs 0-9 digits). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 covering all characters. Return dir (r/l), font, wt (300-800), it, al (l/c/r), rot degrees, scan, blur (0-1), grain (0-1).'
+          : 'Fast OCR for PDF editing. Split labels from values into SEPARATE blocks (e.g. "التاريخ :" separate from "٢٠٢٤/١٢/٨", "No :" separate from "31015382"). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 hugging ONLY that block characters (zero extra vertical padding). Preserve Arabic & digits verbatim. Fields: dir (r/l), font, wt (300-800), it, al (l/c/r), rot deg. Page: scan, blur (0-1), grain (0-1).';
 
       const promptText =
         mode === 'region'
-          ? 'OCR this cropped region into JSON.'
-          : 'OCR all editable text blocks on this page into JSON.';
+          ? 'OCR cropped region to JSON.'
+          : 'OCR editable text blocks to JSON.';
 
-      const interaction = await withRetry(() =>
-        ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
-          system_instruction: systemInstruction,
-          input: [
-            {
-              type: 'image',
-              mime_type: mimeType,
-              data: cleanBase64,
-            },
-            {
-              type: 'text',
-              text: promptText,
-            },
-          ],
-          generation_config: {
-            thinking_level: 'minimal',
-          },
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: ANALYSIS_SCHEMA,
-          },
-          store: false,
-        }),
-      );
+      let clientDisconnected = false;
+      const onClose = () => {
+        if (!res.writableEnded) {
+          clientDisconnected = true;
+        }
+      };
+      res.on('close', onClose);
+
+      let interaction;
+      try {
+        interaction = await withRetry(
+          () =>
+            withTimeout(
+              ai.interactions.create({
+                model: 'gemini-3.5-flash-lite',
+                system_instruction: systemInstruction,
+                input: [
+                  {
+                    type: 'image',
+                    mime_type: mimeType,
+                    data: cleanBase64,
+                  },
+                  {
+                    type: 'text',
+                    text: promptText,
+                  },
+                ],
+                generation_config: {
+                  thinking_level: 'minimal',
+                },
+                response_format: {
+                  type: 'text',
+                  mime_type: 'application/json',
+                  schema: ANALYSIS_SCHEMA,
+                },
+                store: false,
+              }),
+              22000,
+              'انتهت مهلة المسح. جرّب استخدام تحديد منطقة لقسم أصغر من الصفحة.',
+            ),
+          1,
+        );
+      } finally {
+        res.off('close', onClose);
+      }
+
+      if (clientDisconnected || res.headersSent) {
+        return;
+      }
 
       const rawText = interaction.output_text?.trim();
       if (!rawText) {
@@ -247,23 +290,27 @@ async function startServer() {
         blocks,
       });
     } catch (err: any) {
+      if (res.headersSent) return;
       const status = err?.status || err?.statusCode;
+      const msg = String(err?.message || '');
+      if (msg.toLowerCase().includes('timed out') || msg.includes('مهلة')) {
+        res.status(504).json({ error: msg });
+        return;
+      }
       if (status === 400 || status === 403) {
         res.status(status).json({
-          error:
-            'Detection request was rejected. Please verify your API key in Settings > Secrets.',
+          error: 'تم رفض طلب المسح. يرجى التحقق من مفتاح API في الإعدادات.',
         });
         return;
       }
       if (status === 429) {
         res.status(429).json({
-          error:
-            'Detection rate limit reached. Please wait a moment and try again, or check your quota in Settings > Secrets.',
+          error: 'تم الوصول إلى حد الاستخدام المؤقت. يرجى المحاولة بعد قليل.',
         });
         return;
       }
       res.status(500).json({
-        error: err?.message || 'Failed to analyze the PDF page.',
+        error: msg || 'فشل تحليل صفحة PDF.',
       });
     }
   });

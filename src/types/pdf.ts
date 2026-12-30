@@ -71,6 +71,15 @@ export interface TextBlock {
   fitMode: 'auto' | 'keep-size';
 }
 
+export interface BrushStroke {
+  id: string;
+  color: string; // Hex color
+  thicknessPx: number; // 2..20 in page CSS pixels at 100% zoom (1.333 px per PDF pt)
+  points: Array<{ x: number; y: number }>; // Normalized 0..1 page coordinates
+  layer: 'below' | 'above'; // Below or above edited text patches
+  blockId?: string | null; // Optionally tied to the selected block when painted
+}
+
 export interface PageState {
   pageIndex: number;
   widthPt: number;
@@ -80,6 +89,7 @@ export interface PageState {
   renderWidth: number;
   renderHeight: number;
   blocks: TextBlock[];
+  brushStrokes?: BrushStroke[];
   nativeExtracted: boolean;
   aiAnalyzed: boolean;
   isScannedOrPhoto: boolean;

@@ -181,8 +181,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
         },
         store: false,
       }),
-      48000,
-      'Scan timed out. Try using Select area on a smaller section of the page.',
+      22000,
+      'انتهت مهلة المسح. جرّب استخدام تحديد منطقة لقسم أصغر من الصفحة.',
     );
 
     const rawText = interaction.output_text?.trim();
@@ -252,7 +252,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
   } catch (err: any) {
     const status = err?.status || err?.statusCode;
     const msg = String(err?.message || '');
-    if (msg.toLowerCase().includes('timed out')) {
+    if (msg.toLowerCase().includes('timed out') || msg.includes('مهلة')) {
       res.status(504).json({ error: msg });
       return;
     }

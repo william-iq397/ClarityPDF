@@ -17,24 +17,46 @@ import {
   X,
   PanelLeft,
   PanelRight,
+  Paintbrush,
+  Pipette,
 } from 'lucide-react';
-import type { BoundingBoxNorm, PageState, TextBlock } from './types/pdf';
+import type { BoundingBoxNorm, BrushStroke, PageState, TextBlock, TextStyle } from './types/pdf';
 import {
   analyzePageWithAI,
   exportEditedPdf,
   extractNativeBlocks,
+  getPageEditCount,
   isBlockModified,
   loadPdfFile,
+  mergeScannedBlocksPreservingEdits,
   renderPageToCanvas,
   triggerPdfDownload,
   type LoadedPdfSession,
 } from './lib/pdfEngine';
 import { ensureFontLoaded } from './lib/fonts';
 import { captureBeforeAfterCrops, sampleBlockPixels } from './lib/imageForensics';
+import {
+  canvasToPdfFile,
+  detectNeedsScanEnhancement,
+  enhanceAsCleanScan,
+  isImageFile,
+  loadImageToCanvas,
+  type DocumentQuad,
+  type ScanEnhanceMode,
+} from './lib/documentScanner';
+import {
+  buildMemoryPromptPayload,
+  clearAiMemory,
+  loadAiMemory,
+  recordManualEditLearning,
+  recordUserInstruction,
+  type AiMemoryState,
+} from './lib/aiMemory';
 import { UploadScreen } from './components/UploadScreen';
 import { InspectorPanel } from './components/InspectorPanel';
 import { AgentChatPanel, type AgentMessage } from './components/AgentChatPanel';
 import { PdfCanvasView, type InteractionTool } from './components/PdfCanvasView';
+import { ScanEnhanceModal } from './components/ScanEnhanceModal';
 
 function clonePages(pages: PageState[]): PageState[] {
   return pages.map((p) => ({
@@ -46,7 +68,39 @@ function clonePages(pages: PageState[]): PageState[] {
       style: { ...b.style },
       originalStyle: { ...b.originalStyle },
     })),
+    brushStrokes: p.brushStrokes
+      ? p.brushStrokes.map((s) => ({
+          ...s,
+          points: s.points.map((pt) => ({ ...pt })),
+        }))
+      : [],
   }));
+}
+
+function stylesDiffer(
+  a: TextStyle,
+  aOx: number,
+  aOy: number,
+  b: TextStyle,
+  bOx: number,
+  bOy: number,
+): boolean {
+  return (
+    a.fontFamily !== b.fontFamily ||
+    Math.abs(a.fontSizePt - b.fontSizePt) >= 0.2 ||
+    a.fontWeight !== b.fontWeight ||
+    a.italic !== b.italic ||
+    a.color.toLowerCase() !== b.color.toLowerCase() ||
+    a.align !== b.align ||
+    a.direction !== b.direction ||
+    Math.abs(a.letterSpacingPt - b.letterSpacingPt) >= 0.08 ||
+    Math.abs(a.rotationDeg - b.rotationDeg) >= 0.2 ||
+    Math.abs(a.opacity - b.opacity) >= 0.02 ||
+    Math.abs(a.blurPx - b.blurPx) >= 0.04 ||
+    Math.abs(a.grainStrength - b.grainStrength) >= 0.05 ||
+    Math.abs(aOx - bOx) >= 0.2 ||
+    Math.abs(aOy - bOy) >= 0.2
+  );
 }
 
 export default function App() {
@@ -54,6 +108,12 @@ export default function App() {
   const sessionRef = useRef<LoadedPdfSession | null>(null);
   const viewportWrapRef = useRef<HTMLDivElement>(null);
   const transformSnapshotRef = useRef<PageState[] | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const scanTimedOutRef = useRef(false);
+  const regionAbortRef = useRef<AbortController | null>(null);
+  const regionTimedOutRef = useRef(false);
+  const agentAbortRef = useRef<AbortController | null>(null);
+  const agentTimedOutRef = useRef(false);
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [pages, setPages] = useState<PageState[]>([]);
@@ -69,6 +129,12 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [pendingScanImage, setPendingScanImage] = useState<{
+    fileName: string;
+    canvas: HTMLCanvasElement;
+    reasons: string[];
+  } | null>(null);
+  const [isApplyingScanEnhance, setIsApplyingScanEnhance] = useState(false);
 
   const [historyPast, setHistoryPast] = useState<PageState[][]>([]);
   const [historyFuture, setHistoryFuture] = useState<PageState[][]>([]);
@@ -82,6 +148,21 @@ export default function App() {
   const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
   const [isAgentBusy, setIsAgentBusy] = useState(false);
   const [showCutMarginOutline, setShowCutMarginOutline] = useState(false);
+
+  // Freehand background color brush ("drawer") tool state
+  const [brushColor, setBrushColor] = useState('#ffffff');
+  const [brushThickness, setBrushThickness] = useState(8);
+  const [brushLayer, setBrushLayer] = useState<'below' | 'above'>('below');
+  const [eyedropperTarget, setEyedropperTarget] = useState<'ink' | 'brush'>('ink');
+
+  // Persistent AI editing memory (learns user preferences & AI->user corrections over time)
+  const [aiMemory, setAiMemory] = useState<AiMemoryState>(() => loadAiMemory());
+  const lastAiEditRef = useRef<
+    Record<string, { style: TextStyle; offsetXPt: number; offsetYPt: number }>
+  >({});
+  const lastCommittedStyleRef = useRef<
+    Record<string, { style: TextStyle; offsetXPt: number; offsetYPt: number }>
+  >({});
 
   const openLeftPanel = useCallback(() => {
     setLeftOpen(true);
@@ -127,7 +208,7 @@ export default function App() {
   }, [currentPage, selectedBlockId]);
 
   const totalEditedCount = useMemo(
-    () => pages.reduce((sum, p) => sum + p.blocks.filter(isBlockModified).length, 0),
+    () => pages.reduce((sum, p) => sum + getPageEditCount(p), 0),
     [pages],
   );
 
@@ -179,6 +260,14 @@ export default function App() {
 
   const handleOpenPdf = useCallback(
     async (file: File) => {
+      scanAbortRef.current?.abort();
+      scanAbortRef.current = null;
+      regionAbortRef.current?.abort();
+      regionAbortRef.current = null;
+      agentAbortRef.current?.abort();
+      agentAbortRef.current = null;
+      setIsAnalyzingPage(false);
+      setIsAnalyzingRegion(false);
       setIsLoadingFile(true);
       setErrorBanner(null);
       setSelectedBlockId(null);
@@ -268,6 +357,71 @@ export default function App() {
     [ensurePageRendered, leftOpen, rightOpen],
   );
 
+  const handleSelectIncomingFile = useCallback(
+    async (file: File) => {
+      setErrorBanner(null);
+      if (isImageFile(file)) {
+        setIsLoadingFile(true);
+        try {
+          const canvas = await loadImageToCanvas(file, 2200);
+          const scanCheck = detectNeedsScanEnhancement(canvas);
+          if (scanCheck.needsScan) {
+            setIsLoadingFile(false);
+            setPendingScanImage({
+              fileName: file.name,
+              canvas,
+              reasons: scanCheck.reasons,
+            });
+            return;
+          }
+          const pdfFile = await canvasToPdfFile(canvas, file.name);
+          await handleOpenPdf(pdfFile);
+          showToast('تم تحويل الصورة إلى PDF بنجاح');
+        } catch (err: any) {
+          setIsLoadingFile(false);
+          setErrorBanner(err?.message || 'تعذر قراءة الصورة وتحويلها إلى PDF.');
+        }
+        return;
+      }
+      await handleOpenPdf(file);
+    },
+    [handleOpenPdf, showToast],
+  );
+
+  const handleConfirmEnhancedScan = useCallback(
+    async (mode: ScanEnhanceMode, corners: DocumentQuad, workingCanvas: HTMLCanvasElement) => {
+      if (!pendingScanImage) return;
+      setIsApplyingScanEnhance(true);
+      try {
+        const enhanced = enhanceAsCleanScan(workingCanvas, mode, corners);
+        const pdfFile = await canvasToPdfFile(enhanced, pendingScanImage.fileName);
+        setPendingScanImage(null);
+        await handleOpenPdf(pdfFile);
+        showToast('تم تحسين الصورة وقصها وتحويلها إلى PDF');
+      } catch (err: any) {
+        setErrorBanner(err?.message || 'تعذر تحسين الصورة.');
+      } finally {
+        setIsApplyingScanEnhance(false);
+      }
+    },
+    [handleOpenPdf, pendingScanImage, showToast],
+  );
+
+  const handleKeepOriginalScan = useCallback(async () => {
+    if (!pendingScanImage) return;
+    setIsApplyingScanEnhance(true);
+    try {
+      const pdfFile = await canvasToPdfFile(pendingScanImage.canvas, pendingScanImage.fileName);
+      setPendingScanImage(null);
+      await handleOpenPdf(pdfFile);
+      showToast('تم تحويل الصورة الأصلية إلى PDF');
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'تعذر تحويل الصورة إلى PDF.');
+    } finally {
+      setIsApplyingScanEnhance(false);
+    }
+  }, [handleOpenPdf, pendingScanImage, showToast]);
+
   // Render switched page immediately without starting a scan
   const handleSelectPage = useCallback(
     async (pageIdx: number) => {
@@ -285,21 +439,55 @@ export default function App() {
     [pages, ensurePageRendered],
   );
 
+  const handleCancelScan = useCallback(() => {
+    let cancelled = false;
+    if (scanAbortRef.current) {
+      scanTimedOutRef.current = false;
+      scanAbortRef.current.abort();
+      scanAbortRef.current = null;
+      cancelled = true;
+    }
+    if (regionAbortRef.current) {
+      regionTimedOutRef.current = false;
+      regionAbortRef.current.abort();
+      regionAbortRef.current = null;
+      cancelled = true;
+    }
+    setIsAnalyzingPage(false);
+    setIsAnalyzingRegion(false);
+    if (cancelled) {
+      showToast('تم إلغاء المسح');
+    }
+  }, [showToast]);
+
   const handleRunDeepDetect = useCallback(async () => {
     const session = sessionRef.current;
     if (!session || !currentPage) return;
 
-    let canvas = session.pageCanvases.get(currentPageIndex);
-    if (!canvas) {
-      const rendered = await renderPageToCanvas(session, currentPageIndex);
-      canvas = rendered.canvas;
-    }
+    // Cancel any previous in-flight scan cleanly
+    scanAbortRef.current?.abort();
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    scanTimedOutRef.current = false;
+
+    const timeoutId = window.setTimeout(() => {
+      if (scanAbortRef.current === controller) {
+        scanTimedOutRef.current = true;
+        controller.abort();
+      }
+    }, 26000);
 
     setIsAnalyzingPage(true);
     setErrorBanner(null);
-    setSelectedBlockId(null);
 
     try {
+      let canvas = session.pageCanvases.get(currentPageIndex);
+      if (!canvas) {
+        const rendered = await renderPageToCanvas(session, currentPageIndex);
+        canvas = rendered.canvas;
+      }
+      if (controller.signal.aborted) return;
+
       // Try fast native extraction first; use precision AI visual scan for scans/photos or broken Arabic encoding
       let nextBlocks: TextBlock[] = [];
       let isScannedOrPhoto = false;
@@ -313,41 +501,68 @@ export default function App() {
         currentPage.widthPt,
         currentPage.heightPt,
       );
+      if (controller.signal.aborted) return;
 
       if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
         // Digital PDF with clean embedded text — instant scan!
         nextBlocks = nativeRes.blocks;
       } else {
-        const result = await analyzePageWithAI(canvas, currentPageIndex, currentPage.heightPt);
+        const result = await analyzePageWithAI(
+          canvas,
+          currentPageIndex,
+          currentPage.heightPt,
+          undefined,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         nextBlocks = result.blocks;
         isScannedOrPhoto = result.isScannedOrPhoto;
         estimatedBlur = result.estimatedBlur;
         estimatedGrain = result.estimatedGrain;
       }
 
+      const mergeStats = mergeScannedBlocksPreservingEdits(currentPage.blocks, nextBlocks);
+
       setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
       setHistoryFuture([]);
 
       setPages((prev) =>
-        prev.map((p) =>
-          p.pageIndex === currentPageIndex
-            ? {
-                ...p,
-                blocks: nextBlocks,
-                nativeExtracted: true,
-                aiAnalyzed: nativeRes.needsVisualOcr || nativeRes.blocks.length === 0,
-                isScannedOrPhoto,
-                estimatedBlur,
-                estimatedGrain,
-              }
-            : p,
-        ),
+        prev.map((p) => {
+          if (p.pageIndex !== currentPageIndex) return p;
+          const merged = mergeScannedBlocksPreservingEdits(p.blocks, nextBlocks);
+          return {
+            ...p,
+            blocks: merged.blocks,
+            nativeExtracted: true,
+            aiAnalyzed: nativeRes.needsVisualOcr || nativeRes.blocks.length === 0,
+            isScannedOrPhoto,
+            estimatedBlur,
+            estimatedGrain,
+          };
+        }),
       );
-      showToast(`تم اكتشاف ${nextBlocks.length} نص قابل للتعديل`);
+
+      if (mergeStats.keptCount > 0) {
+        showToast(
+          `تمت إضافة ${mergeStats.addedCount} نص جديد مع الحفاظ على ${mergeStats.keptCount} تعديل`,
+        );
+      } else {
+        showToast(`تم اكتشاف ${mergeStats.addedCount} نص قابل للتعديل`);
+      }
     } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) {
+        if (scanTimedOutRef.current) {
+          setErrorBanner('استغرق المسح وقتاً طويلاً وتوقف تلقائياً. جرّب تحديد منطقة أصغر.');
+        }
+        return;
+      }
       setErrorBanner(err?.message || 'فشل مسح الصفحة.');
     } finally {
-      setIsAnalyzingPage(false);
+      window.clearTimeout(timeoutId);
+      if (scanAbortRef.current === controller) {
+        scanAbortRef.current = null;
+        setIsAnalyzingPage(false);
+      }
     }
   }, [currentPage, currentPageIndex, pages, showToast]);
 
@@ -358,12 +573,30 @@ export default function App() {
       const canvas = session.pageCanvases.get(currentPageIndex);
       if (!canvas) return;
 
+      regionAbortRef.current?.abort();
+      const controller = new AbortController();
+      regionAbortRef.current = controller;
+      regionTimedOutRef.current = false;
+      const timeoutId = window.setTimeout(() => {
+        if (regionAbortRef.current === controller) {
+          regionTimedOutRef.current = true;
+          controller.abort();
+        }
+      }, 24000);
+
       setTool('select');
       setIsAnalyzingRegion(true);
       setErrorBanner(null);
 
       try {
-        const result = await analyzePageWithAI(canvas, currentPageIndex, currentPage.heightPt, box);
+        const result = await analyzePageWithAI(
+          canvas,
+          currentPageIndex,
+          currentPage.heightPt,
+          box,
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
         setHistoryFuture([]);
 
@@ -438,9 +671,19 @@ export default function App() {
           showToast('تمت إضافة مساحة نصية');
         }
       } catch (err: any) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          if (regionTimedOutRef.current) {
+            setErrorBanner('استغرقت قراءة المنطقة وقتاً طويلاً. يرجى المحاولة مرة أخرى.');
+          }
+          return;
+        }
         setErrorBanner(err?.message || 'تعذر قراءة النص داخل المربع المحدد.');
       } finally {
-        setIsAnalyzingRegion(false);
+        window.clearTimeout(timeoutId);
+        if (regionAbortRef.current === controller) {
+          regionAbortRef.current = null;
+          setIsAnalyzingRegion(false);
+        }
       }
     },
     [currentPage, currentPageIndex, pages, showToast],
@@ -448,10 +691,42 @@ export default function App() {
 
   const handleUpdateBlock = useCallback(
     (id: string, updater: (b: TextBlock) => TextBlock, recordHistory = false) => {
+      const currPage = pages.find((p) => p.pageIndex === currentPageIndex);
+      const prevBlock = currPage?.blocks.find((b) => b.id === id) ?? null;
+
       if (recordHistory) {
         setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
         setHistoryFuture([]);
+
+        if (prevBlock) {
+          const nextBlock = updater(prevBlock);
+          const baseline = lastCommittedStyleRef.current[id] ?? {
+            style: prevBlock.originalStyle,
+            offsetXPt: 0,
+            offsetYPt: 0,
+          };
+          const styleChanged = stylesDiffer(
+            baseline.style,
+            baseline.offsetXPt,
+            baseline.offsetYPt,
+            nextBlock.style,
+            nextBlock.offsetXPt,
+            nextBlock.offsetYPt,
+          );
+          if (styleChanged) {
+            const aiSnap = lastAiEditRef.current[id] ?? null;
+            setAiMemory((mem) => recordManualEditLearning(mem, nextBlock, aiSnap));
+            lastCommittedStyleRef.current[id] = {
+              style: { ...nextBlock.style },
+              offsetXPt: nextBlock.offsetXPt,
+              offsetYPt: nextBlock.offsetYPt,
+            };
+            // Clear pending AI snapshot once learned so subsequent manual tweaks compare cleanly
+            if (aiSnap) delete lastAiEditRef.current[id];
+          }
+        }
       }
+
       setPages((prev) =>
         prev.map((p) =>
           p.pageIndex === currentPageIndex
@@ -465,6 +740,53 @@ export default function App() {
     },
     [currentPageIndex, pages],
   );
+
+  const handleAddBrushStroke = useCallback(
+    (stroke: BrushStroke) => {
+      setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
+      setHistoryFuture([]);
+      setPages((prev) =>
+        prev.map((p) =>
+          p.pageIndex === currentPageIndex
+            ? {
+                ...p,
+                brushStrokes: [...(p.brushStrokes ?? []), stroke],
+              }
+            : p,
+        ),
+      );
+    },
+    [currentPageIndex, pages],
+  );
+
+  const handleUndoBrushStroke = useCallback(() => {
+    const curr = pages.find((p) => p.pageIndex === currentPageIndex);
+    if (!curr?.brushStrokes || curr.brushStrokes.length === 0) return;
+    setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
+    setHistoryFuture([]);
+    setPages((prev) =>
+      prev.map((p) =>
+        p.pageIndex === currentPageIndex
+          ? {
+              ...p,
+              brushStrokes: (p.brushStrokes ?? []).slice(0, -1),
+            }
+          : p,
+      ),
+    );
+  }, [currentPageIndex, pages]);
+
+  const handleClearBrushStrokes = useCallback(() => {
+    const curr = pages.find((p) => p.pageIndex === currentPageIndex);
+    if (!curr?.brushStrokes || curr.brushStrokes.length === 0) return;
+    setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
+    setHistoryFuture([]);
+    setPages((prev) =>
+      prev.map((p) =>
+        p.pageIndex === currentPageIndex ? { ...p, brushStrokes: [] } : p,
+      ),
+    );
+  }, [currentPageIndex, pages]);
 
   const handleTransformStart = useCallback(() => {
     transformSnapshotRef.current = clonePages(pages);
@@ -534,6 +856,12 @@ export default function App() {
 
   const handleSampleColor = useCallback(
     (hex: string) => {
+      if (eyedropperTarget === 'brush') {
+        setBrushColor(hex);
+        setTool('brush');
+        showToast(`تم اختيار لون الفرشاة ${hex}`);
+        return;
+      }
       if (selectedBlockId) {
         handleUpdateBlock(
           selectedBlockId,
@@ -544,7 +872,7 @@ export default function App() {
       }
       setTool('select');
     },
-    [handleUpdateBlock, selectedBlockId, showToast],
+    [eyedropperTarget, handleUpdateBlock, selectedBlockId, showToast],
   );
 
   const handleDownloadPdf = useCallback(async () => {
@@ -589,6 +917,16 @@ export default function App() {
           isVoice,
         },
       ]);
+      const controller = new AbortController();
+      agentAbortRef.current = controller;
+      agentTimedOutRef.current = false;
+      const timeoutId = window.setTimeout(() => {
+        if (agentAbortRef.current === controller) {
+          agentTimedOutRef.current = true;
+          controller.abort();
+        }
+      }, 24000);
+
       setIsAgentBusy(true);
 
       let beforeThumb: string | undefined;
@@ -604,6 +942,8 @@ export default function App() {
             currentBaseCanvas,
             selectedBlock,
             currentPage.heightPt,
+            currentPage.brushStrokes,
+            currentPage.widthPt,
           );
           beforeThumb = crops.beforeDataUrl;
           afterThumb = crops.afterDataUrl;
@@ -636,9 +976,16 @@ export default function App() {
           ? compactBlocks.find((b) => b.id === selectedBlock.id) ?? null
           : null;
 
+        const learnedProfile = buildMemoryPromptPayload(aiMemory, selectedBlock?.text);
+
+        if (message && message.trim()) {
+          setAiMemory((mem) => recordUserInstruction(mem, message, selectedBlock?.text));
+        }
+
         const resp = await fetch('/api/agent-edit', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          signal: controller.signal,
           body: JSON.stringify({
             message,
             audioBase64,
@@ -647,6 +994,7 @@ export default function App() {
             pageBlocks: compactBlocks,
             beforeImageBase64: beforeThumb,
             afterImageBase64: afterThumb,
+            learnedProfile,
           }),
         });
 
@@ -656,8 +1004,10 @@ export default function App() {
         }
 
         if (isVoice && typeof data.transcript === 'string' && data.transcript.trim()) {
+          const transcriptText = data.transcript.trim();
+          setAiMemory((mem) => recordUserInstruction(mem, transcriptText, selectedBlock?.text));
           setAgentMessages((prev) =>
-            prev.map((m) => (m.id === userMsgId ? { ...m, text: data.transcript.trim() } : m)),
+            prev.map((m) => (m.id === userMsgId ? { ...m, text: transcriptText } : m)),
           );
         }
 
@@ -697,6 +1047,12 @@ export default function App() {
                   : p,
               ),
             );
+            delete lastAiEditRef.current[resolvedTargetId];
+            lastCommittedStyleRef.current[resolvedTargetId] = {
+              style: { ...targetBlock.originalStyle },
+              offsetXPt: 0,
+              offsetYPt: 0,
+            };
             appliedSummary = 'تمت استعادة الأصل';
           } else if (targetBlock && data.changes) {
             const c = data.changes as Record<string, any>;
@@ -708,6 +1064,36 @@ export default function App() {
               await ensureFontLoaded(nextFont, nextWeight, nextItalic);
             }
 
+            const aiNextStyle: TextStyle = {
+              ...targetBlock.style,
+              ...(c.fontFamily !== undefined ? { fontFamily: c.fontFamily } : {}),
+              ...(c.fontSizePt !== undefined ? { fontSizePt: c.fontSizePt } : {}),
+              ...(c.fontWeight !== undefined ? { fontWeight: c.fontWeight } : {}),
+              ...(c.italic !== undefined ? { italic: c.italic } : {}),
+              ...(c.color !== undefined ? { color: c.color } : {}),
+              ...(c.align !== undefined ? { align: c.align } : {}),
+              ...(c.direction !== undefined ? { direction: c.direction } : {}),
+              ...(c.letterSpacingPt !== undefined ? { letterSpacingPt: c.letterSpacingPt } : {}),
+              ...(c.rotationDeg !== undefined ? { rotationDeg: c.rotationDeg } : {}),
+              ...(c.opacity !== undefined ? { opacity: c.opacity } : {}),
+              ...(c.blurPx !== undefined ? { blurPx: c.blurPx } : {}),
+              ...(c.grainStrength !== undefined ? { grainStrength: c.grainStrength } : {}),
+            };
+            const aiNextOx = c.offsetXPt !== undefined ? c.offsetXPt : targetBlock.offsetXPt;
+            const aiNextOy = c.offsetYPt !== undefined ? c.offsetYPt : targetBlock.offsetYPt;
+
+            // Remember AI's exact proposal so if the user adjusts it manually next, we learn the correction!
+            lastAiEditRef.current[resolvedTargetId] = {
+              style: { ...aiNextStyle },
+              offsetXPt: aiNextOx,
+              offsetYPt: aiNextOy,
+            };
+            lastCommittedStyleRef.current[resolvedTargetId] = {
+              style: { ...aiNextStyle },
+              offsetXPt: aiNextOx,
+              offsetYPt: aiNextOy,
+            };
+
             setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
             setHistoryFuture([]);
             setPages((prev) =>
@@ -717,21 +1103,6 @@ export default function App() {
                       ...p,
                       blocks: p.blocks.map((b) => {
                         if (b.id !== resolvedTargetId) return b;
-                        const nextStyle = {
-                          ...b.style,
-                          ...(c.fontFamily !== undefined ? { fontFamily: c.fontFamily } : {}),
-                          ...(c.fontSizePt !== undefined ? { fontSizePt: c.fontSizePt } : {}),
-                          ...(c.fontWeight !== undefined ? { fontWeight: c.fontWeight } : {}),
-                          ...(c.italic !== undefined ? { italic: c.italic } : {}),
-                          ...(c.color !== undefined ? { color: c.color } : {}),
-                          ...(c.align !== undefined ? { align: c.align } : {}),
-                          ...(c.direction !== undefined ? { direction: c.direction } : {}),
-                          ...(c.letterSpacingPt !== undefined ? { letterSpacingPt: c.letterSpacingPt } : {}),
-                          ...(c.rotationDeg !== undefined ? { rotationDeg: c.rotationDeg } : {}),
-                          ...(c.opacity !== undefined ? { opacity: c.opacity } : {}),
-                          ...(c.blurPx !== undefined ? { blurPx: c.blurPx } : {}),
-                          ...(c.grainStrength !== undefined ? { grainStrength: c.grainStrength } : {}),
-                        };
                         return {
                           ...b,
                           ...(c.text !== undefined ? { text: c.text } : {}),
@@ -739,7 +1110,7 @@ export default function App() {
                           ...(c.offsetYPt !== undefined ? { offsetYPt: c.offsetYPt } : {}),
                           ...(c.fitMode !== undefined ? { fitMode: c.fitMode } : {}),
                           isCustomFit: c.direction !== undefined ? true : b.isCustomFit,
-                          style: nextStyle,
+                          style: aiNextStyle,
                         };
                       }),
                     }
@@ -781,6 +1152,28 @@ export default function App() {
           },
         ]);
       } catch (err: any) {
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          if (agentTimedOutRef.current) {
+            setAgentMessages((prev) => [
+              ...prev,
+              {
+                id: `e_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                role: 'assistant',
+                text: 'استغرق الطلب وقتاً طويلاً وتوقف تلقائياً. يرجى المحاولة بطلب أقصر.',
+                error: true,
+              },
+            ]);
+          } else if (isVoice) {
+            setAgentMessages((prev) =>
+              prev.map((m) =>
+                m.id === userMsgId && m.text === 'جارٍ تفريغ الرسالة الصوتية…'
+                  ? { ...m, text: 'رسالة صوتية (ملغاة)' }
+                  : m,
+              ),
+            );
+          }
+          return;
+        }
         if (isVoice) {
           setAgentMessages((prev) =>
             prev.map((m) =>
@@ -800,11 +1193,25 @@ export default function App() {
           },
         ]);
       } finally {
-        setIsAgentBusy(false);
+        window.clearTimeout(timeoutId);
+        if (agentAbortRef.current === controller) {
+          agentAbortRef.current = null;
+          setIsAgentBusy(false);
+        }
       }
     },
-    [currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId],
+    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId],
   );
+
+  const handleCancelAgent = useCallback(() => {
+    if (agentAbortRef.current) {
+      agentTimedOutRef.current = false;
+      agentAbortRef.current.abort();
+      agentAbortRef.current = null;
+      setIsAgentBusy(false);
+      showToast('تم إلغاء طلب المساعد');
+    }
+  }, [showToast]);
 
   const handleAutoMatch = useCallback(() => {
     void sendToAgent({
@@ -856,11 +1263,26 @@ export default function App() {
 
   if (!fileName || pages.length === 0) {
     return (
-      <UploadScreen
-        onSelectFile={handleOpenPdf}
-        isLoading={isLoadingFile}
-        error={errorBanner}
-      />
+      <>
+        <UploadScreen
+          onSelectFile={handleSelectIncomingFile}
+          isLoading={isLoadingFile}
+          error={errorBanner}
+        />
+        {pendingScanImage && (
+          <ScanEnhanceModal
+            sourceCanvas={pendingScanImage.canvas}
+            fileName={pendingScanImage.fileName}
+            reasons={pendingScanImage.reasons}
+            isApplying={isApplyingScanEnhance}
+            onConfirmEnhanced={(mode, corners, workingCanvas) =>
+              void handleConfirmEnhancedScan(mode, corners, workingCanvas)
+            }
+            onKeepOriginal={() => void handleKeepOriginalScan()}
+            onCancel={() => !isApplyingScanEnhance && setPendingScanImage(null)}
+          />
+        )}
+      </>
     );
   }
 
@@ -869,11 +1291,11 @@ export default function App() {
       <input
         ref={openInputRef}
         type="file"
-        accept=".pdf,application/pdf"
+        accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
-          if (f) void handleOpenPdf(f);
+          if (f) void handleSelectIncomingFile(f);
           e.target.value = '';
         }}
       />
@@ -913,12 +1335,12 @@ export default function App() {
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             onClick={() => openInputRef.current?.click()}
-            title="فتح ملف PDF"
-            aria-label="فتح ملف PDF"
+            title="فتح ملف PDF أو صورة"
+            aria-label="فتح ملف PDF أو صورة"
             className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">فتح PDF</span>
+            <span className="hidden sm:inline">PDF / صورة</span>
           </button>
 
           <button
@@ -969,11 +1391,18 @@ export default function App() {
                 selectedBlock={selectedBlock}
                 isBusy={isAgentBusy}
                 hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
+                memory={aiMemory}
+                onClearMemory={() => {
+                  setAiMemory(clearAiMemory());
+                  lastAiEditRef.current = {};
+                  showToast('تم مسح ذاكرة التعلّم');
+                }}
                 onSendText={(text) => void sendToAgent({ message: text })}
                 onSendVoice={(audioBase64, audioMimeType) =>
                   void sendToAgent({ audioBase64, audioMimeType })
                 }
                 onAutoMatch={handleAutoMatch}
+                onCancelBusy={handleCancelAgent}
                 onCollapse={() => setLeftOpen(false)}
               />
             </div>
@@ -989,7 +1418,7 @@ export default function App() {
           >
             {pages.map((p) => {
               const active = p.pageIndex === currentPageIndex;
-              const pageEdits = p.blocks.filter(isBlockModified).length;
+              const pageEdits = getPageEditCount(p);
               return (
                 <button
                   key={p.pageIndex}
@@ -1057,7 +1486,23 @@ export default function App() {
               compareOriginal={compareOriginal}
               isAnalyzingRegion={isAnalyzingRegion}
               showCutMarginOutline={showCutMarginOutline}
-              onSelectBlock={setSelectedBlockId}
+              brushColor={brushColor}
+              brushThickness={brushThickness}
+              brushLayer={brushLayer}
+              onAddBrushStroke={handleAddBrushStroke}
+              onSelectBlock={(id) => {
+                setSelectedBlockId(id);
+                if (id && currentPage) {
+                  const blk = currentPage.blocks.find((b) => b.id === id);
+                  if (blk && !lastCommittedStyleRef.current[id]) {
+                    lastCommittedStyleRef.current[id] = {
+                      style: { ...blk.style },
+                      offsetXPt: blk.offsetXPt,
+                      offsetYPt: blk.offsetYPt,
+                    };
+                  }
+                }
+              }}
               onUpdateBlock={handleUpdateBlock}
               onTransformStart={handleTransformStart}
               onTransformEnd={handleTransformEnd}
@@ -1182,22 +1627,43 @@ export default function App() {
             </button>
 
             <button
-              onClick={() => void handleRunDeepDetect()}
-              disabled={isAnalyzingPage}
-              title="مسح الصفحة كاملة لاستخراج النصوص العربية والإنجليزية والأرقام"
-              className={`h-9 sm:h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors ${
-                (currentPage?.blocks.length ?? 0) === 0
-                  ? 'bg-[#111827] text-white hover:bg-[#1f2937]'
+              onClick={() => setTool((t) => (t === 'brush' ? 'select' : 'brush'))}
+              title="فرشاة لون الخلفية للرسم الحر (2 إلى 20 بكسل)"
+              className={`h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                tool === 'brush'
+                  ? 'bg-[#2563eb] text-white'
                   : 'text-[#374151] hover:bg-[#f3f4f6]'
               }`}
             >
-              {isAnalyzingPage ? (
-                <div className="w-3.5 h-3.5 border-2 border-current border-t-transparent rounded-full animate-spin" />
-              ) : (
-                <ScanText className="w-3.5 h-3.5" />
-              )}
-              <span>{isAnalyzingPage ? 'جارٍ المسح…' : 'مسح الصفحة'}</span>
+              <Paintbrush className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">فرشاة</span>
             </button>
+
+            {isAnalyzingPage ? (
+              <button
+                type="button"
+                onClick={handleCancelScan}
+                title="إلغاء مسح الصفحة"
+                className="h-9 sm:h-8 px-3 rounded-lg bg-red-600 text-white hover:bg-red-700 flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors"
+              >
+                <div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                <span>إلغاء المسح</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void handleRunDeepDetect()}
+                title="مسح الصفحة كاملة مع الحفاظ على جميع تعديلاتك السابقة"
+                className={`h-9 sm:h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  (currentPage?.blocks.length ?? 0) === 0
+                    ? 'bg-[#111827] text-white hover:bg-[#1f2937]'
+                    : 'text-[#374151] hover:bg-[#f3f4f6]'
+                }`}
+              >
+                <ScanText className="w-3.5 h-3.5" />
+                <span>مسح الصفحة</span>
+              </button>
+            )}
 
             <div className="w-px h-5 bg-[#e5e7eb] mx-1 shrink-0" />
 
@@ -1234,19 +1700,125 @@ export default function App() {
             </button>
           </div>
 
-          {/* Active tool hint strip */}
-          {tool !== 'select' && (
-            <div dir="rtl" className="absolute top-3 sm:top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center justify-center gap-2 max-w-[calc(100%-24px)] text-center sm:whitespace-nowrap">
-              <span>
-                {tool === 'draw-ocr'
-                  ? 'اسحب مربعاً فوق أي نص أو رقم أو مساحة فارغة للتعديل'
-                  : 'انقر على أي حرف في الصفحة لالتقاط لون الحبر المطابق'}
+          {/* Active tool hint strip / Floating Brush Control Bar */}
+          {tool === 'brush' ? (
+            <div
+              dir="rtl"
+              className="absolute top-3 sm:top-4 left-1/2 -translate-x-1/2 z-20 px-3 py-2 rounded-xl bg-white/95 backdrop-blur border border-[#d8dde6] shadow-lg flex flex-wrap items-center justify-center gap-2 max-w-[calc(100%-16px)]"
+            >
+              <input
+                type="color"
+                value={brushColor}
+                onChange={(e) => setBrushColor(e.target.value)}
+                title="اختر لون الفرشاة"
+                className="w-7 h-7 rounded-md border border-[#d1d5db] p-0.5 bg-white cursor-pointer shrink-0"
+              />
+              {selectedBlock?.bgColorHint && (
+                <button
+                  type="button"
+                  onClick={() => setBrushColor(selectedBlock.bgColorHint)}
+                  title="لون خلفية النص المحدد"
+                  style={{ backgroundColor: selectedBlock.bgColorHint }}
+                  className="w-6 h-6 rounded border border-[#d1d5db] shrink-0"
+                />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEyedropperTarget('brush');
+                  setTool('eyedropper');
+                }}
+                title="التقاط لون من الصفحة"
+                className="h-7 px-2 rounded-md border border-[#d1d5db] bg-white text-[11px] font-medium text-[#374151] hover:bg-[#f3f4f6] flex items-center gap-1 shrink-0"
+              >
+                <Pipette className="w-3 h-3" />
+                التقاط
+              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span
+                  aria-hidden="true"
+                  style={{
+                    width: brushThickness,
+                    height: brushThickness,
+                    backgroundColor: brushColor,
+                  }}
+                  className="inline-block rounded-full border border-[#9ca3af] shrink-0"
+                />
+                <input
+                  type="range"
+                  min={2}
+                  max={20}
+                  step={1}
+                  value={brushThickness}
+                  onChange={(e) => setBrushThickness(Number(e.target.value))}
+                  aria-label="سُمك الفرشاة"
+                  className="w-20 sm:w-24 accent-[#2563eb]"
+                />
+                <span dir="ltr" className="text-[11px] font-mono-tabular text-[#374151] w-8 text-center">
+                  {brushThickness}px
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBrushLayer((l) => (l === 'below' ? 'above' : 'below'))}
+                className="h-7 px-2 rounded-md border border-[#e5e7eb] bg-[#f9fafb] text-[11px] font-medium text-[#374151] hover:bg-[#f3f4f6] whitespace-nowrap shrink-0"
+              >
+                {brushLayer === 'below' ? 'خلف النص' : 'فوق النص'}
+              </button>
+              {(currentPage?.brushStrokes?.length ?? 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={handleUndoBrushStroke}
+                  title="تراجع عن آخر ضربة"
+                  className="h-7 w-7 rounded-md border border-[#e5e7eb] text-[#374151] hover:bg-[#f3f4f6] flex items-center justify-center shrink-0"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setTool('select')}
+                className="h-7 px-2.5 rounded-md bg-[#111827] text-white text-[11px] font-semibold hover:bg-[#1f2937] shrink-0"
+              >
+                تم
+              </button>
+            </div>
+          ) : (
+            tool !== 'select' && (
+              <div dir="rtl" className="absolute top-3 sm:top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center justify-center gap-2 max-w-[calc(100%-24px)] text-center sm:whitespace-nowrap">
+                <span>
+                  {tool === 'draw-ocr'
+                    ? 'اسحب مربعاً فوق أي نص أو رقم أو مساحة فارغة للتعديل'
+                    : eyedropperTarget === 'brush'
+                      ? 'انقر على أي مكان في الصفحة لالتقاط لون الفرشاة'
+                      : 'انقر على أي حرف في الصفحة لالتقاط لون الحبر المطابق'}
+                </span>
+                <button
+                  onClick={() => setTool(eyedropperTarget === 'brush' && tool === 'eyedropper' ? 'brush' : 'select')}
+                  className="text-white/70 hover:text-white underline text-[11px] shrink-0"
+                >
+                  إلغاء
+                </button>
+              </div>
+            )
+          )}
+
+          {/* Active Scan Cancel Banner */}
+          {(isAnalyzingPage || isAnalyzingRegion) && tool !== 'brush' && (
+            <div
+              dir="rtl"
+              className="absolute top-3 sm:top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-2 rounded-xl bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2.5 max-w-[calc(100%-24px)]"
+            >
+              <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
+              <span className="whitespace-nowrap">
+                {isAnalyzingPage ? 'جارٍ مسح الصفحة…' : 'جارٍ استخراج المنطقة…'}
               </span>
               <button
-                onClick={() => setTool('select')}
-                className="text-white/70 hover:text-white underline text-[11px] shrink-0"
+                type="button"
+                onClick={handleCancelScan}
+                className="px-2 py-0.5 rounded-md bg-red-500/90 hover:bg-red-500 text-white text-[11px] font-semibold shrink-0 transition-colors"
               >
-                إلغاء
+                إلغاء المسح
               </button>
             </div>
           )}
@@ -1276,9 +1848,37 @@ export default function App() {
                 onUpdateBlock={handleUpdateBlock}
                 onResetBlock={handleResetBlock}
                 onDeleteBlock={handleDeleteBlock}
-                eyedropperActive={tool === 'eyedropper'}
-                onToggleEyedropper={() => setTool((t) => (t === 'eyedropper' ? 'select' : 'eyedropper'))}
+                eyedropperActive={tool === 'eyedropper' && eyedropperTarget === 'ink'}
+                onToggleEyedropper={() => {
+                  if (tool === 'eyedropper' && eyedropperTarget === 'ink') {
+                    setTool('select');
+                  } else {
+                    setEyedropperTarget('ink');
+                    setTool('eyedropper');
+                  }
+                }}
+                brushActive={tool === 'brush'}
+                brushColor={brushColor}
+                brushThickness={brushThickness}
+                brushLayer={brushLayer}
+                brushStrokeCount={currentPage?.brushStrokes?.length ?? 0}
+                brushEyedropperActive={tool === 'eyedropper' && eyedropperTarget === 'brush'}
+                onToggleBrush={() => setTool((t) => (t === 'brush' ? 'select' : 'brush'))}
+                onChangeBrushColor={setBrushColor}
+                onChangeBrushThickness={(px) => setBrushThickness(Math.max(2, Math.min(20, px)))}
+                onChangeBrushLayer={setBrushLayer}
+                onToggleBrushEyedropper={() => {
+                  if (tool === 'eyedropper' && eyedropperTarget === 'brush') {
+                    setTool('brush');
+                  } else {
+                    setEyedropperTarget('brush');
+                    setTool('eyedropper');
+                  }
+                }}
+                onUndoBrushStroke={handleUndoBrushStroke}
+                onClearBrushStrokes={handleClearBrushStrokes}
                 onRunDeepDetect={() => void handleRunDeepDetect()}
+                onCancelScan={handleCancelScan}
                 isAnalyzing={isAnalyzingPage}
                 onCollapse={() => setRightOpen(false)}
                 onCutMarginHoverChange={setShowCutMarginOutline}
@@ -1287,6 +1887,20 @@ export default function App() {
           </>
         )}
       </div>
+
+      {pendingScanImage && (
+        <ScanEnhanceModal
+          sourceCanvas={pendingScanImage.canvas}
+          fileName={pendingScanImage.fileName}
+          reasons={pendingScanImage.reasons}
+          isApplying={isApplyingScanEnhance}
+          onConfirmEnhanced={(mode, corners, workingCanvas) =>
+            void handleConfirmEnhancedScan(mode, corners, workingCanvas)
+          }
+          onKeepOriginal={() => void handleKeepOriginalScan()}
+          onCancel={() => !isApplyingScanEnhance && setPendingScanImage(null)}
+        />
+      )}
     </div>
   );
 }

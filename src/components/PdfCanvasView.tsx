@@ -1,9 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { BoundingBoxNorm, PageState, TextBlock } from '../types/pdf';
-import { renderEditedBlockPatch } from '../lib/imageForensics';
+import type { BoundingBoxNorm, BrushStroke, PageState, TextBlock } from '../types/pdf';
+import { renderBrushStrokesToCanvas, renderEditedBlockPatch } from '../lib/imageForensics';
 import { isBlockModified } from '../lib/pdfEngine';
 
-export type InteractionTool = 'select' | 'draw-ocr' | 'eyedropper';
+export type InteractionTool = 'select' | 'draw-ocr' | 'eyedropper' | 'brush';
 
 type ResizeHandle = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
 
@@ -32,6 +32,10 @@ interface PdfCanvasViewProps {
   compareOriginal: boolean;
   isAnalyzingRegion: boolean;
   showCutMarginOutline?: boolean;
+  brushColor: string;
+  brushThickness: number;
+  brushLayer: 'below' | 'above';
+  onAddBrushStroke: (stroke: BrushStroke) => void;
   onSelectBlock: (id: string | null) => void;
   onUpdateBlock: (id: string, updater: (b: TextBlock) => TextBlock, recordHistory?: boolean) => void;
   onTransformStart?: () => void;
@@ -81,6 +85,10 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   compareOriginal,
   isAnalyzingRegion,
   showCutMarginOutline = false,
+  brushColor,
+  brushThickness,
+  brushLayer,
+  onAddBrushStroke,
   onSelectBlock,
   onUpdateBlock,
   onTransformStart,
@@ -93,11 +101,14 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   const activeTransformRef = useRef<ActiveTransform | null>(null);
   const onUpdateBlockRef = useRef(onUpdateBlock);
   const onTransformEndRef = useRef(onTransformEnd);
+  const brushPointsRef = useRef<Array<{ x: number; y: number }>>([]);
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
   const [activeAngleReadout, setActiveAngleReadout] = useState<number | null>(null);
+  const [liveBrushPoints, setLiveBrushPoints] = useState<Array<{ x: number; y: number }> | null>(null);
+  const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     onUpdateBlockRef.current = onUpdateBlock;
@@ -125,6 +136,10 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
 
     if (compareOriginal) return;
 
+    // 1. Background brush strokes drawn underneath edited text
+    renderBrushStrokesToCanvas(ctx, pageState.brushStrokes, out.width, out.height, pageState.widthPt, 'below');
+
+    // 2. Edited text patches
     for (const block of pageState.blocks) {
       if (!isBlockModified(block)) continue;
       const patch = renderEditedBlockPatch(baseCanvas, block, pageState.heightPt, 1.5);
@@ -136,7 +151,10 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
         patch.normH * out.height,
       );
     }
-  }, [baseCanvas, pageState.blocks, pageState.heightPt, compareOriginal]);
+
+    // 3. Background brush strokes drawn above edited text
+    renderBrushStrokesToCanvas(ctx, pageState.brushStrokes, out.width, out.height, pageState.widthPt, 'above');
+  }, [baseCanvas, pageState.blocks, pageState.brushStrokes, pageState.heightPt, pageState.widthPt, compareOriginal]);
 
   // Global window pointer listeners for smooth direct drag/resize/rotate tracking
   useEffect(() => {
@@ -148,7 +166,7 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       const dy = e.clientY - tr.startClientY;
 
       if (tr.kind === 'move') {
-        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        if (!tr.didChange && Math.hypot(dx, dy) < 3) return;
         tr.didChange = true;
         const nx = clamp(tr.startBox.x + dx / tr.overlayW, 0, 1 - tr.startBox.w);
         const ny = clamp(tr.startBox.y + dy / tr.overlayH, 0, 1 - tr.startBox.h);
@@ -164,6 +182,8 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       }
 
       if (tr.kind === 'rotate') {
+        // Require intentional drag before flipping userRotated so a simple click never mutates the block
+        if (!tr.didChange && Math.hypot(dx, dy) < 3) return;
         const currAngle = Math.atan2(e.clientY - tr.centerClientY, e.clientX - tr.centerClientX) * (180 / Math.PI);
         const delta = normalizeDeltaDeg(currAngle - tr.startPointerAngleDeg);
         let nextDeg = clamp(tr.startRotationDeg + delta, -45, 45);
@@ -185,6 +205,7 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       }
 
       if (tr.kind === 'resize' && tr.handle) {
+        if (!tr.didChange && Math.hypot(dx, dy) < 2) return;
         const h = tr.handle;
         const OW = tr.overlayW;
         const OH = tr.overlayH;
@@ -337,10 +358,40 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       setDragStart(pt);
       setDragCurrent(pt);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+      return;
+    }
+
+    if (tool === 'brush') {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const pt = getNormPoint(e);
+      if (!pt) return;
+      e.preventDefault();
+      brushPointsRef.current = [pt];
+      setLiveBrushPoints([pt]);
+      if (e.pointerType === 'mouse') {
+        setBrushCursor(pt);
+      }
+      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent) => {
+    if (tool === 'brush') {
+      const pt = getNormPoint(e);
+      if (pt && e.pointerType === 'mouse') {
+        setBrushCursor(pt);
+      }
+      if (pt && brushPointsRef.current.length > 0) {
+        const last = brushPointsRef.current[brushPointsRef.current.length - 1];
+        // Tiny spacing filter keeps strokes silky smooth without redundant duplicate points
+        if (Math.hypot(pt.x - last.x, pt.y - last.y) > 0.0012) {
+          brushPointsRef.current = [...brushPointsRef.current, pt];
+          setLiveBrushPoints(brushPointsRef.current);
+        }
+      }
+      return;
+    }
+
     if (tool === 'draw-ocr' && dragStart) {
       const pt = getNormPoint(e);
       if (pt) setDragCurrent(pt);
@@ -348,6 +399,21 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   };
 
   const handlePointerUp = () => {
+    if (tool === 'brush' && brushPointsRef.current.length > 0) {
+      const finishedPoints = brushPointsRef.current;
+      brushPointsRef.current = [];
+      setLiveBrushPoints(null);
+      onAddBrushStroke({
+        id: `br_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        color: brushColor,
+        thicknessPx: Math.max(2, Math.min(20, Math.round(brushThickness))),
+        points: finishedPoints,
+        layer: brushLayer,
+        blockId: selectedBlockId,
+      });
+      return;
+    }
+
     if (tool === 'draw-ocr' && dragStart && dragCurrent) {
       const x = Math.min(dragStart.x, dragCurrent.x);
       const y = Math.min(dragStart.y, dragCurrent.y);
@@ -406,17 +472,26 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerLeave={() => {
+            setBrushCursor(null);
+            if (tool === 'brush' && brushPointsRef.current.length > 0) {
+              handlePointerUp();
+            }
+          }}
+          onPointerCancel={handlePointerUp}
           onClick={(e) => {
             if (tool === 'select' && e.target === overlayRef.current) {
               onSelectBlock(null);
             }
           }}
           className={`absolute inset-0 ${
-            tool === 'draw-ocr'
-              ? 'cursor-crosshair touch-none'
-              : tool === 'eyedropper'
+            tool === 'brush'
+              ? 'cursor-none touch-none'
+              : tool === 'draw-ocr'
                 ? 'cursor-crosshair touch-none'
-                : 'cursor-default'
+                : tool === 'eyedropper'
+                  ? 'cursor-crosshair touch-none'
+                  : 'cursor-default'
           }`}
         >
           {/* Unselected clickable text areas */}
@@ -535,6 +610,50 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
                 height: `${selectionRect.h * 100}%`,
               }}
               className="absolute border-2 border-[#2563eb] bg-[#2563eb]/10 pointer-events-none"
+            />
+          )}
+
+          {/* Silky-smooth 60fps live brush stroke preview */}
+          {liveBrushPoints && liveBrushPoints.length > 0 && (
+            <svg
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full pointer-events-none z-20"
+              viewBox={`0 0 ${displayWidthPx} ${displayHeightPx}`}
+            >
+              {liveBrushPoints.length === 1 ? (
+                <circle
+                  cx={liveBrushPoints[0].x * displayWidthPx}
+                  cy={liveBrushPoints[0].y * displayHeightPx}
+                  r={Math.max(1, (brushThickness * zoom) / 2)}
+                  fill={brushColor}
+                />
+              ) : (
+                <polyline
+                  points={liveBrushPoints
+                    .map((p) => `${p.x * displayWidthPx},${p.y * displayHeightPx}`)
+                    .join(' ')}
+                  fill="none"
+                  stroke={brushColor}
+                  strokeWidth={Math.max(1, brushThickness * zoom)}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+            </svg>
+          )}
+
+          {/* Live circular brush cursor preview */}
+          {tool === 'brush' && brushCursor && (
+            <div
+              aria-hidden="true"
+              style={{
+                left: brushCursor.x * displayWidthPx,
+                top: brushCursor.y * displayHeightPx,
+                width: Math.max(4, brushThickness * zoom),
+                height: Math.max(4, brushThickness * zoom),
+                backgroundColor: brushColor,
+              }}
+              className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border border-[#111827]/70 shadow-[0_0_0_1px_rgba(255,255,255,0.85)] pointer-events-none z-30"
             />
           )}
 

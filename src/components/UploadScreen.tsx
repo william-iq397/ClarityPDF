@@ -1,6 +1,8 @@
 import React, { useRef, useState } from 'react';
 import { FileUp, FileText, AlertCircle } from 'lucide-react';
 
+import { isSupportedDocumentFile } from '../lib/documentScanner';
+
 interface UploadScreenProps {
   onSelectFile: (file: File) => void;
   isLoading: boolean;
@@ -14,9 +16,8 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
 
   const handleFile = (file: File | undefined) => {
     if (!file) return;
-    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    if (!isPdf) {
-      setLocalError('يرجى اختيار ملف PDF صالح بصيغة (.pdf).');
+    if (!isSupportedDocumentFile(file)) {
+      setLocalError('يرجى اختيار ملف PDF أو صورة بصيغة (JPG / PNG / WebP).');
       return;
     }
     setLocalError(null);
@@ -47,10 +48,10 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
         <div className="w-full max-w-[560px]">
           <div className="text-center mb-6 sm:mb-8">
             <h1 className="text-[clamp(1.45rem,4.5vw,2.25rem)] font-bold tracking-tight text-[#111827] leading-[1.3] mb-2.5 sm:mb-3 [text-wrap:balance]">
-              عدّل أي ملف PDF مع الحفاظ على شكله الأصلي تماماً
+              عدّل أي ملف PDF أو صورة مع الحفاظ على شكلها الأصلي
             </h1>
             <p className="text-sm sm:text-[15px] text-[#4b5563] leading-relaxed max-w-[46ch] mx-auto">
-              ارفع ملف PDF رقمي أو ممسوح ضوئياً. عدّل العربية أو الإنجليزية أو الأرقام مع مطابقة الخط ولون الحبر والتنسيق الأصلي بدقة.
+              ارفع ملف PDF أو صورة مباشرة. يتم تحويل الصور إلى PDF تلقائياً مع تحسين الصور الملتقطة بالكاميرا ومطابقة الخط ولون الحبر بدقة.
             </p>
           </div>
 
@@ -70,7 +71,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
                 inputRef.current?.click();
               }
             }}
-            aria-label="رفع ملف PDF"
+            aria-label="رفع ملف PDF أو صورة"
             className={`group rounded-2xl border bg-white px-5 py-10 sm:px-8 sm:py-14 text-center transition-all duration-150 ${
               isDragging
                 ? 'border-[#2563eb] ring-4 ring-[#2563eb]/10 bg-[#f8faff]'
@@ -80,7 +81,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
             <input
               ref={inputRef}
               type="file"
-              accept=".pdf,application/pdf"
+              accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
               className="hidden"
               onChange={(e) => {
                 handleFile(e.target.files?.[0]);
@@ -97,17 +98,17 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
             </div>
 
             <p className="text-[15px] font-semibold text-[#111827] mb-1.5">
-              {isLoading ? 'جارٍ فتح ملف PDF…' : 'اسحب ملف PDF وأفلته هنا، أو انقر للاختيار'}
+              {isLoading ? 'جارٍ تجهيز الملف…' : 'اسحب ملف PDF أو صورة وأفلتها هنا، أو انقر للاختيار'}
             </p>
             <p className="text-xs text-[#6b7280]">
-              صيغة PDF فقط · تبقى الصفحات والمساحات غير المعدّلة مطابقة للأصل تماماً
+              يدعم PDF وصور JPG / PNG / WebP · مع تحسين تلقائي للصور غير الممسوحة
             </p>
 
             {!isLoading && (
               <div className="mt-6">
                 <span className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#111827] text-white text-sm font-medium group-hover:bg-[#1f2937] transition-colors">
                   <FileText className="w-4 h-4" />
-                  اختيار ملف PDF
+                  اختيار ملف PDF أو صورة
                 </span>
               </div>
             )}
@@ -121,9 +122,9 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
           )}
 
           <div className="mt-8 flex items-center justify-center gap-3 text-xs text-[#6b7280] flex-wrap">
-            <span>العربية والإنجليزية</span>
+            <span>تحويل الصور تلقائياً</span>
             <span aria-hidden="true">·</span>
-            <span>الملفات الممسوحة والصور</span>
+            <span>العربية والإنجليزية</span>
             <span aria-hidden="true">·</span>
             <span>مطابقة دقيقة للتنسيق</span>
           </div>

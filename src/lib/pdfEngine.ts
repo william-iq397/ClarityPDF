@@ -11,8 +11,10 @@ import {
   matchFontFromPdfName,
 } from './fonts';
 import {
-  calibrateExactFontSizePt,
+  autoCalibrateStyleToOriginal,
+  renderBrushStrokesToCanvas,
   renderEditedBlockPatch,
+  renderSingleBrushStrokePatch,
   sampleBlockPixels,
   snapBoxToInk,
 } from './imageForensics';
@@ -269,6 +271,7 @@ export async function extractNativeBlocks(
     const sampled = sampleBlockPixels(pageCanvas, box);
 
     const fontSizePt = Math.max(5, Math.min(144, (avgFontPx / ch) * heightPt));
+    const isActuallyGrainy = sampled.grainStdDev > 2.2;
 
     const style: TextStyle = {
       fontFamily: matchedFont.fontFamily,
@@ -282,9 +285,9 @@ export async function extractNativeBlocks(
       letterSpacingPt: 0,
       lineHeight: 1.18,
       rotationDeg: Math.abs(avgAngle) < 0.8 ? 0 : Number(avgAngle.toFixed(1)),
-      opacity: sampled.inkOpacity,
-      blurPx: sampled.estimatedBlurPx,
-      grainStrength: sampled.grainStdDev > 2.2 ? 0.85 : 0,
+      opacity: isActuallyGrainy ? sampled.inkOpacity : 1,
+      blurPx: isActuallyGrainy ? sampled.estimatedBlurPx : 0,
+      grainStrength: isActuallyGrainy ? 0.75 : 0,
     };
 
     blocks.push({
@@ -367,6 +370,7 @@ export async function analyzePageWithAI(
   pageIndex: number,
   heightPt: number,
   cropNorm?: BoundingBoxNorm,
+  signal?: AbortSignal,
 ): Promise<{
   blocks: TextBlock[];
   isScannedOrPhoto: boolean;
@@ -389,10 +393,11 @@ export async function analyzePageWithAI(
     targetCanvas = cropCanvas;
   }
 
-  const dataUrl = canvasToJpegBase64(targetCanvas, cropNorm ? 860 : 1024, cropNorm ? 0.82 : 0.72);
+  const dataUrl = canvasToJpegBase64(targetCanvas, cropNorm ? 840 : 960, cropNorm ? 0.8 : 0.68);
   const response = await fetch('/api/analyze-page', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
+    signal,
     body: JSON.stringify({
       imageBase64: dataUrl,
       mimeType: 'image/jpeg',
@@ -449,20 +454,9 @@ export async function analyzePageWithAI(
     const dir = raw.direction || detectDirection(raw.text);
     const lineCount = Math.max(1, raw.text.split(/\r?\n/).length);
 
-    // Match the exact physical vertical ink height of the original photographed/scanned glyphs!
+    // Match exact physical height, stroke weight (ink density), and digit span against real original pixels!
     const isPhoto = Boolean(data.isScannedOrPhoto || sampled.isPhotoOrScan);
-    const weight = Math.min(isPhoto ? 500 : 800, raw.fontWeight || 400);
-    const calibratedSingleLinePt = calibrateExactFontSizePt(
-      raw.text.split(/\r?\n/)[0] || raw.text,
-      weight,
-      Boolean(raw.italic),
-      matched.fontFamily,
-      sampled.originalInkHeightPx / lineCount,
-      pageCanvas.height,
-      heightPt,
-    );
-    const fallbackPt = estimateFontSizePt(box.h, heightPt, raw.text, lineCount);
-    const fontSizePt = lineCount === 1 ? calibratedSingleLinePt : Math.min(calibratedSingleLinePt, fallbackPt);
+    const initialWeight = Math.min(isPhoto ? 600 : 800, raw.fontWeight || 400);
 
     // Prefer our projection-variance pixel skew detector over LLM angle guess
     const angleDeg =
@@ -472,25 +466,42 @@ export async function analyzePageWithAI(
           ? raw.rotationDeg
           : 0;
 
+    const calibrated = autoCalibrateStyleToOriginal(
+      pageCanvas,
+      box,
+      raw.text,
+      matched.fontFamily,
+      initialWeight,
+      Boolean(raw.italic),
+      sampled.avgBg,
+      angleDeg,
+      heightPt,
+      isPhoto,
+    );
+    const fallbackPt = estimateFontSizePt(box.h, heightPt, raw.text, lineCount);
+    const fontSizePt = lineCount === 1 ? calibrated.fontSizePt : Math.min(calibrated.fontSizePt, fallbackPt);
+
     const opticalBlur = isPhoto
-      ? Math.max(sampled.estimatedBlurPx, data.estimatedBlur * 0.45, 0.25)
-      : sampled.estimatedBlurPx * 0.4;
-    const opticalGrain = isPhoto
-      ? Math.max(0.65, Math.min(1, data.estimatedGrain + 0.35))
+      ? Math.max(sampled.estimatedBlurPx, data.estimatedBlur * 0.35, 0.14)
       : sampled.grainStdDev > 1.8
-        ? 0.6
+        ? sampled.estimatedBlurPx * 0.3
+        : 0;
+    const opticalGrain = isPhoto
+      ? Math.max(0.45, Math.min(0.85, data.estimatedGrain + 0.25))
+      : sampled.grainStdDev > 1.8
+        ? 0.45
         : 0;
 
     const style: TextStyle = {
       fontFamily: matched.fontFamily,
       fontCategory: matched.fontCategory,
       fontSizePt,
-      fontWeight: weight,
+      fontWeight: calibrated.fontWeight,
       italic: Boolean(raw.italic),
       color: sampled.inkHex || raw.textColor,
       align: raw.align || (dir === 'rtl' ? 'right' : 'left'),
       direction: dir,
-      letterSpacingPt: 0,
+      letterSpacingPt: calibrated.letterSpacingPt,
       lineHeight: 1.18,
       rotationDeg: Number(angleDeg.toFixed(2)),
       opacity: sampled.inkOpacity,
@@ -532,6 +543,15 @@ export function isBlockModified(block: TextBlock): boolean {
   }
   if (block.text !== block.originalText) return true;
   if (Math.abs(block.offsetXPt) > 0.05 || Math.abs(block.offsetYPt) > 0.05) return true;
+  if (
+    block.erasePad &&
+    (block.erasePad.top > 0 ||
+      block.erasePad.right > 0 ||
+      block.erasePad.bottom > 0 ||
+      block.erasePad.left > 0)
+  ) {
+    return true;
+  }
   const a = block.style;
   const b = block.originalStyle;
   return (
@@ -546,17 +566,55 @@ export function isBlockModified(block: TextBlock): boolean {
     Math.abs(a.opacity - b.opacity) > 0.01 ||
     Math.abs(a.blurPx - b.blurPx) > 0.02 ||
     Math.abs(a.grainStrength - b.grainStrength) > 0.02 ||
-    Math.abs(a.rotationDeg - b.rotationDeg) > 0.1 ||
-    Boolean(block.userRotated)
+    Math.abs(a.rotationDeg - b.rotationDeg) > 0.15
   );
+}
+
+export function getPageEditCount(page: PageState): number {
+  return page.blocks.filter(isBlockModified).length + (page.brushStrokes?.length ?? 0);
+}
+
+function boxesSignificantlyOverlap(a: BoundingBoxNorm, b: BoundingBoxNorm): boolean {
+  const x1 = Math.max(a.x, b.x);
+  const y1 = Math.max(a.y, b.y);
+  const x2 = Math.min(a.x + a.w, b.x + b.w);
+  const y2 = Math.min(a.y + a.h, b.y + b.h);
+  const iw = x2 - x1;
+  const ih = y2 - y1;
+  if (iw <= 0 || ih <= 0) return false;
+  const inter = iw * ih;
+  const areaA = Math.max(1e-9, a.w * a.h);
+  const areaB = Math.max(1e-9, b.w * b.h);
+  const union = areaA + areaB - inter;
+  const minArea = Math.min(areaA, areaB);
+  return inter / union >= 0.28 || inter / minArea >= 0.42;
+}
+
+/**
+ * Merges newly scanned blocks into existing page blocks while strictly preserving
+ * every user-edited or manually-added block and skipping overlapping incoming duplicates.
+ */
+export function mergeScannedBlocksPreservingEdits(
+  existing: TextBlock[],
+  incoming: TextBlock[],
+): { blocks: TextBlock[]; keptCount: number; addedCount: number } {
+  const kept = existing.filter((b) => isBlockModified(b) || b.source === 'manual');
+  if (kept.length === 0) {
+    return { blocks: incoming, keptCount: 0, addedCount: incoming.length };
+  }
+  const added = incoming.filter((inc) => !kept.some((k) => boxesSignificantlyOverlap(k.box, inc.box)));
+  return {
+    blocks: [...kept, ...added],
+    keptCount: kept.length,
+    addedCount: added.length,
+  };
 }
 
 /**
  * Exports the edited PDF using lossless surgical patch stamping:
  * - Untouched pages stay 100% original vector PDF bytes.
  * - Untouched regions on edited pages stay 100% original vector PDF graphics & text.
- * - ONLY edited blocks are stamped with ultra-high-DPI feathered patches containing
- *   reconstructed local background + paper grain + perfectly shaped Arabic/Latin text.
+ * - ONLY edited blocks and brush strokes are stamped with ultra-high-DPI patches.
  */
 export async function exportEditedPdf(
   session: LoadedPdfSession,
@@ -572,7 +630,8 @@ export async function exportEditedPdf(
   for (let i = 0; i < pages.length; i++) {
     const pageState = pages[i];
     const modifiedBlocks = pageState.blocks.filter(isBlockModified);
-    if (modifiedBlocks.length === 0) continue;
+    const strokes = pageState.brushStrokes ?? [];
+    if (modifiedBlocks.length === 0 && strokes.length === 0) continue;
 
     // Ensure high-res base canvas is available for pixel sampling
     let pageCanvas = session.pageCanvases.get(i);
@@ -593,24 +652,37 @@ export async function exportEditedPdf(
     const rot = ((pdfPage.getRotation().angle % 360) + 360) % 360;
 
     if (rot === 0) {
-      // Lossless vector surgical patching directly on the native PDF page!
-      for (const block of modifiedBlocks) {
-        const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.5);
+      // Helper to stamp a tight transparent PNG patch onto the vector page
+      const stampPatch = async (patch: { canvas: HTMLCanvasElement; normX: number; normY: number; normW: number; normH: number }) => {
         const pngDataUrl = patch.canvas.toDataURL('image/png');
         const pngBytes = dataUrlToUint8Array(pngDataUrl);
         const embeddedImage = await pdfDoc.embedPng(pngBytes);
-
-        const drawX = patch.normX * pdfW;
-        const drawW = patch.normW * pdfW;
-        const drawH = patch.normH * pdfH;
-        const drawY = pdfH - (patch.normY + patch.normH) * pdfH;
-
         pdfPage.drawImage(embeddedImage, {
-          x: drawX,
-          y: drawY,
-          width: drawW,
-          height: drawH,
+          x: patch.normX * pdfW,
+          y: pdfH - (patch.normY + patch.normH) * pdfH,
+          width: patch.normW * pdfW,
+          height: patch.normH * pdfH,
         });
+      };
+
+      // 1. Brush strokes below edited text
+      for (const stroke of strokes) {
+        if (stroke.layer !== 'below') continue;
+        const patch = renderSingleBrushStrokePatch(stroke, pageCanvas.width, pageCanvas.height, pageState.widthPt);
+        if (patch) await stampPatch(patch);
+      }
+
+      // 2. Lossless vector surgical patching directly on the native PDF page!
+      for (const block of modifiedBlocks) {
+        const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.5);
+        await stampPatch(patch);
+      }
+
+      // 3. Brush strokes above edited text
+      for (const stroke of strokes) {
+        if (stroke.layer !== 'above') continue;
+        const patch = renderSingleBrushStrokePatch(stroke, pageCanvas.width, pageCanvas.height, pageState.widthPt);
+        if (patch) await stampPatch(patch);
       }
     } else {
       // For rotated source PDFs (90/180/270), composite edited patches cleanly on a high-res visual canvas
@@ -620,6 +692,8 @@ export async function exportEditedPdf(
       composite.height = pageCanvas.height;
       const cctx = composite.getContext('2d')!;
       cctx.drawImage(pageCanvas, 0, 0);
+
+      renderBrushStrokesToCanvas(cctx, strokes, composite.width, composite.height, pageState.widthPt, 'below');
 
       for (const block of modifiedBlocks) {
         const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.0);
@@ -631,6 +705,8 @@ export async function exportEditedPdf(
           patch.normH * composite.height,
         );
       }
+
+      renderBrushStrokesToCanvas(cctx, strokes, composite.width, composite.height, pageState.widthPt, 'above');
 
       const jpgBytes = dataUrlToUint8Array(composite.toDataURL('image/jpeg', 0.96));
       const embedded = await pdfDoc.embedJpg(jpgBytes);

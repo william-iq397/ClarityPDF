@@ -6,9 +6,17 @@ import {
   PanelLeftClose,
   Wand2,
   X,
+  Brain,
+  Trash2,
 } from 'lucide-react';
 import type { TextBlock } from '../types/pdf';
 import { isBlockModified } from '../lib/pdfEngine';
+import {
+  getScriptLabelAr,
+  getTopFontForProfile,
+  type AiMemoryState,
+  type ScriptBucket,
+} from '../lib/aiMemory';
 
 export interface AgentMessage {
   id: string;
@@ -26,9 +34,12 @@ interface AgentChatPanelProps {
   selectedBlock: TextBlock | null;
   isBusy: boolean;
   hasScannedBlocks: boolean;
+  memory: AiMemoryState;
+  onClearMemory: () => void;
   onSendText: (text: string) => void;
   onSendVoice: (audioBase64: string, audioMimeType: string) => void;
   onAutoMatch: () => void;
+  onCancelBusy?: () => void;
   onCollapse: () => void;
 }
 
@@ -43,15 +54,19 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
   selectedBlock,
   isBusy,
   hasScannedBlocks,
+  memory,
+  onClearMemory,
   onSendText,
   onSendVoice,
   onAutoMatch,
+  onCancelBusy,
   onCollapse,
 }) => {
   const [input, setInput] = useState('');
   const [isRecording, setIsRecording] = useState(false);
   const [recordSeconds, setRecordSeconds] = useState(0);
   const [micError, setMicError] = useState<string | null>(null);
+  const [showMemory, setShowMemory] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -182,9 +197,24 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
     >
       {/* Header */}
       <div className="h-11 px-3.5 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
-        <span className="text-xs font-semibold text-[#111827] whitespace-nowrap">
-          المساعد الذكي
-        </span>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="text-xs font-semibold text-[#111827] whitespace-nowrap">
+            المساعد الذكي
+          </span>
+          <button
+            type="button"
+            onClick={() => setShowMemory((v) => !v)}
+            title="عرض ما تعلّمه المساعد من تعديلاتك السابقة"
+            className={`h-6 px-1.5 rounded-md border text-[10px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+              showMemory
+                ? 'bg-[#eef2ff] border-[#2563eb] text-[#2563eb]'
+                : 'bg-[#f9fafb] border-[#e5e7eb] text-[#4b5563] hover:bg-[#f3f4f6]'
+            }`}
+          >
+            <Brain className="w-3 h-3" />
+            <span className="font-mono-tabular">{memory.totalLearnedEdits}</span>
+          </button>
+        </div>
         <button
           onClick={onCollapse}
           title="إخفاء لوحة المساعد"
@@ -193,6 +223,88 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
           <PanelLeftClose className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Expandable Learned Memory Panel */}
+      {showMemory && (
+        <div className="px-3.5 py-2.5 border-b border-[#e2e5ea] bg-[#f8faff] space-y-2 text-[11px] shrink-0 max-h-56 overflow-y-auto">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#111827]">
+              ذاكرة التعلّم الذكي
+            </span>
+            {(memory.totalLearnedEdits > 0 || memory.aiCorrections.length > 0 || memory.userInstructions.length > 0) && (
+              <button
+                type="button"
+                onClick={onClearMemory}
+                className="text-[10px] text-red-600 hover:underline flex items-center gap-1"
+              >
+                <Trash2 className="w-3 h-3" />
+                مسح
+              </button>
+            )}
+          </div>
+
+          {memory.totalLearnedEdits === 0 && memory.userInstructions.length === 0 ? (
+            <p className="text-[#6b7280] leading-relaxed">
+              يتعلّم المساعد تلقائياً من كل تعديل يدوي أو تصحيح تجريه على الخطوط والسُمك والحجم والميل ليبدأ دائماً بخبرة سابقة في المرات القادمة.
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {Object.entries(memory.byScript).map(([key, profile]) => {
+                if (!profile) return null;
+                const topFont = getTopFontForProfile(profile);
+                return (
+                  <div key={key} className="rounded-lg bg-white border border-[#e5e7eb] px-2.5 py-1.5 space-y-0.5">
+                    <div className="flex items-center justify-between text-[#111827] font-medium">
+                      <span>{getScriptLabelAr(key as ScriptBucket)}</span>
+                      <span className="text-[10px] text-[#6b7280] font-mono-tabular">
+                        {profile.sampleCount} تعديل
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-[#4b5563] leading-snug">
+                      {topFont && <span>الخط المفضّل: {topFont} · </span>}
+                      <span>السُمك: {profile.avgWeight} · </span>
+                      <span>النعومة: {profile.avgBlurPx.toFixed(2)}px</span>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {memory.aiCorrections.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-[10px] font-semibold text-[#4b5563]">
+                    آخر التصحيحات المحفوظة:
+                  </div>
+                  {memory.aiCorrections.slice(-4).reverse().map((c) => {
+                    const fieldMap: Record<string, string> = {
+                      fontFamily: 'الخط',
+                      fontWeight: 'السُمك',
+                      fontSizePt: 'الحجم',
+                      color: 'اللون',
+                      letterSpacingPt: 'التباعد',
+                      blurPx: 'النعومة',
+                      grainStrength: 'الملمس',
+                      opacity: 'الكثافة',
+                      rotationDeg: 'الميل',
+                      offsetXPt: 'إزاحة أفقية',
+                      offsetYPt: 'إزاحة عمودية',
+                    };
+                    return (
+                      <div key={c.id} className="text-[10px] text-[#374151] flex items-center justify-between gap-2 bg-white/70 rounded px-2 py-1 border border-[#eceff3]">
+                        <span>
+                          {getScriptLabelAr(c.script)} · {fieldMap[c.field] || c.field}
+                        </span>
+                        <span dir="ltr" className="font-mono-tabular text-[#2563eb] truncate max-w-[115px]">
+                          {String(c.aiValue)} → {String(c.userValue)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Selected context bar */}
       <div className="px-3.5 py-2 border-b border-[#f0f2f5] bg-[#fafbfc] shrink-0">
@@ -303,8 +415,17 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
         {isBusy && (
           <div className="flex items-end">
             <div className="rounded-xl bg-[#f3f4f6] px-3 py-2 text-xs text-[#4b5563] flex items-center gap-2">
-              <div className="w-3 h-3 border-2 border-[#2563eb] border-t-transparent rounded-full animate-spin" />
+              <div className="w-3 h-3 border-2 border-[#2563eb] border-t-transparent rounded-full animate-spin shrink-0" />
               <span>جارٍ المقارنة والمطابقة…</span>
+              {onCancelBusy && (
+                <button
+                  type="button"
+                  onClick={onCancelBusy}
+                  className="mr-1 px-1.5 py-0.5 rounded bg-white border border-[#d1d5db] text-[10px] font-medium text-[#374151] hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-colors"
+                >
+                  إلغاء
+                </button>
+              )}
             </div>
           </div>
         )}

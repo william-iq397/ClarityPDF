@@ -15,6 +15,8 @@ import {
   Search,
   Italic,
   PanelRightClose,
+  Paintbrush,
+  Undo2,
 } from 'lucide-react';
 import type { TextAlign, TextBlock, TextDirection } from '../types/pdf';
 import { FONT_OPTIONS, detectDirection } from '../lib/fonts';
@@ -29,7 +31,21 @@ interface InspectorPanelProps {
   onDeleteBlock: (id: string) => void;
   eyedropperActive: boolean;
   onToggleEyedropper: () => void;
+  brushActive: boolean;
+  brushColor: string;
+  brushThickness: number;
+  brushLayer: 'below' | 'above';
+  brushStrokeCount: number;
+  brushEyedropperActive: boolean;
+  onToggleBrush: () => void;
+  onChangeBrushColor: (hex: string) => void;
+  onChangeBrushThickness: (px: number) => void;
+  onChangeBrushLayer: (layer: 'below' | 'above') => void;
+  onToggleBrushEyedropper: () => void;
+  onUndoBrushStroke: () => void;
+  onClearBrushStrokes: () => void;
   onRunDeepDetect: () => void;
+  onCancelScan?: () => void;
   isAnalyzing: boolean;
   onCollapse?: () => void;
   onCutMarginHoverChange?: (active: boolean) => void;
@@ -53,7 +69,21 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   onDeleteBlock,
   eyedropperActive,
   onToggleEyedropper,
+  brushActive,
+  brushColor,
+  brushThickness,
+  brushLayer,
+  brushStrokeCount,
+  brushEyedropperActive,
+  onToggleBrush,
+  onChangeBrushColor,
+  onChangeBrushThickness,
+  onChangeBrushLayer,
+  onToggleBrushEyedropper,
+  onUndoBrushStroke,
+  onClearBrushStrokes,
   onRunDeepDetect,
+  onCancelScan,
   isAnalyzing,
   onCollapse,
   onCutMarginHoverChange,
@@ -61,6 +91,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   const [listFilter, setListFilter] = useState<'all' | 'edited'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [showFineMatch, setShowFineMatch] = useState(false);
+  const textDirtyRef = React.useRef(false);
 
   const editedCount = useMemo(() => blocks.filter(isBlockModified).length, [blocks]);
 
@@ -144,6 +175,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               value={selectedBlock.text}
               onChange={(e) => {
                 const nextText = e.target.value;
+                textDirtyRef.current = true;
                 onUpdateBlock(
                   selectedBlock.id,
                   (b) => {
@@ -161,7 +193,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 );
               }}
               onBlur={() => {
-                onUpdateBlock(selectedBlock.id, (b) => b, true);
+                if (textDirtyRef.current) {
+                  textDirtyRef.current = false;
+                  onUpdateBlock(selectedBlock.id, (b) => b, true);
+                }
               }}
               placeholder="اكتب النص البديل…"
               className="w-full rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-base sm:text-sm text-[#111827] leading-relaxed focus:bg-white focus:border-[#2563eb] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 resize-y"
@@ -488,6 +523,141 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             );
           })()}
 
+          {/* Freehand Background Color Brush ("Drawer") */}
+          <div className="border-t border-[#eceff3] pt-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#111827] flex items-center gap-1.5">
+                <Paintbrush className="w-3.5 h-3.5 text-[#2563eb]" />
+                فرشاة الخلفية
+              </span>
+              <button
+                type="button"
+                onClick={onToggleBrush}
+                className={`h-7 px-2.5 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                  brushActive
+                    ? 'bg-[#2563eb] text-white'
+                    : 'bg-[#eef2ff] text-[#2563eb] hover:bg-[#e0e7ff]'
+                }`}
+              >
+                {brushActive ? 'إيقاف الرسم' : 'ابدأ الرسم'}
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <input
+                type="color"
+                value={brushColor}
+                onChange={(e) => onChangeBrushColor(e.target.value)}
+                title="اختر لون الخلفية للرسم"
+                className="w-8 h-8 rounded-lg border border-[#d1d5db] p-0.5 bg-white cursor-pointer shrink-0"
+              />
+              {selectedBlock.bgColorHint && (
+                <button
+                  type="button"
+                  onClick={() => onChangeBrushColor(selectedBlock.bgColorHint)}
+                  title={`استخدام لون الخلفية المكتشف (${selectedBlock.bgColorHint})`}
+                  style={{ backgroundColor: selectedBlock.bgColorHint }}
+                  className="w-7 h-7 rounded-md border border-[#d1d5db] shadow-inner shrink-0 hover:scale-105 transition-transform"
+                />
+              )}
+              <span
+                dir="ltr"
+                className="flex-1 h-8 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-2 text-[11px] font-mono-tabular text-[#374151] flex items-center justify-center"
+              >
+                {brushColor.toLowerCase()}
+              </span>
+              <button
+                type="button"
+                onClick={onToggleBrushEyedropper}
+                title="التقاط لون الخلفية من الصفحة"
+                className={`h-8 px-2 rounded-lg border flex items-center gap-1 text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  brushEyedropperActive
+                    ? 'bg-[#2563eb] border-[#2563eb] text-white'
+                    : 'bg-white border-[#d1d5db] text-[#374151] hover:bg-[#f9fafb]'
+                }`}
+              >
+                <Pipette className="w-3.5 h-3.5" />
+                التقاط
+              </button>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between text-[11px] text-[#6b7280] mb-1">
+                <span>سُمك الفرشاة</span>
+                <div className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    style={{
+                      width: brushThickness,
+                      height: brushThickness,
+                      backgroundColor: brushColor,
+                    }}
+                    className="inline-block rounded-full border border-[#9ca3af] shrink-0"
+                  />
+                  <span dir="ltr" className="font-mono-tabular">
+                    {brushThickness}px
+                  </span>
+                </div>
+              </div>
+              <input
+                type="range"
+                min={2}
+                max={20}
+                step={1}
+                value={brushThickness}
+                onChange={(e) => onChangeBrushThickness(Number(e.target.value))}
+                className="w-full accent-[#2563eb]"
+              />
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <div className="flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] flex-1">
+                <button
+                  type="button"
+                  onClick={() => onChangeBrushLayer('below')}
+                  className={`flex-1 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                    brushLayer === 'below'
+                      ? 'bg-white text-[#111827] shadow-sm'
+                      : 'text-[#6b7280]'
+                  }`}
+                >
+                  خلف النص
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeBrushLayer('above')}
+                  className={`flex-1 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                    brushLayer === 'above'
+                      ? 'bg-white text-[#111827] shadow-sm'
+                      : 'text-[#6b7280]'
+                  }`}
+                >
+                  فوق النص
+                </button>
+              </div>
+              {brushStrokeCount > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onUndoBrushStroke}
+                    title="تراجع عن آخر ضربة فرشاة"
+                    className="w-8 h-8 rounded-lg border border-[#e5e7eb] text-[#374151] hover:bg-[#f3f4f6] flex items-center justify-center shrink-0"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onClearBrushStrokes}
+                    title="مسح كل ضربات الفرشاة في هذه الصفحة"
+                    className="w-8 h-8 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 flex items-center justify-center shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
           {/* Fine Optical & Position Matching */}
           <div className="border-t border-[#eceff3] pt-3">
             <button
@@ -547,6 +717,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         false,
                       )
                     }
+                    onPointerUp={() => onUpdateBlock(selectedBlock.id, (b) => b, true)}
                     className="w-full accent-[#2563eb]"
                   />
                 </div>
@@ -570,6 +741,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         false,
                       )
                     }
+                    onPointerUp={() => onUpdateBlock(selectedBlock.id, (b) => b, true)}
                     className="w-full accent-[#2563eb]"
                   />
                 </div>
@@ -593,6 +765,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         false,
                       )
                     }
+                    onPointerUp={() => onUpdateBlock(selectedBlock.id, (b) => b, true)}
                     className="w-full accent-[#2563eb]"
                   />
                 </div>
@@ -620,6 +793,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         false,
                       )
                     }
+                    onPointerUp={() => onUpdateBlock(selectedBlock.id, (b) => b, true)}
                     className="w-full accent-[#2563eb]"
                   />
                 </div>
@@ -643,6 +817,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         false,
                       )
                     }
+                    onPointerUp={() => onUpdateBlock(selectedBlock.id, (b) => b, true)}
                     className="w-full accent-[#2563eb]"
                   />
                 </div>
@@ -776,10 +951,19 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
 
       <div className="flex-1 overflow-y-auto divide-y divide-[#f1f3f6]">
         {isAnalyzing && blocks.length === 0 ? (
-          <div className="p-6 text-center space-y-2">
+          <div className="p-6 text-center space-y-2.5">
             <div className="w-5 h-5 border-2 border-[#2563eb] border-t-transparent rounded-full animate-spin mx-auto" />
             <p className="text-xs font-medium text-[#374151]">جارٍ قراءة التخطيط والخطوط…</p>
             <p className="text-[11px] text-[#6b7280]">استخراج العربية والإنجليزية والأرقام</p>
+            {onCancelScan && (
+              <button
+                type="button"
+                onClick={onCancelScan}
+                className="mt-1 px-3 py-1.5 rounded-lg border border-red-200 bg-red-50 text-red-700 text-[11px] font-medium hover:bg-red-100 transition-colors"
+              >
+                إلغاء المسح
+              </button>
+            )}
           </div>
         ) : filteredBlocks.length === 0 ? (
           <div className="p-6 text-center">

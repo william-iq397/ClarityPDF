@@ -137,6 +137,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       pageBlocks,
       beforeImageBase64,
       afterImageBase64,
+      learnedProfile,
     } = body;
 
     const hasText = typeof message === 'string' && message.trim().length > 0;
@@ -190,6 +191,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       selectedBlock: selectedBlock ?? null,
       pageBlocks: Array.isArray(pageBlocks) ? pageBlocks.slice(0, 80) : [],
       availableFonts: Array.from(VALID_FONT_IDS),
+      userLearnedMemory: learnedProfile && typeof learnedProfile === 'object' ? learnedProfile : null,
     });
 
     inputParts.push({
@@ -202,19 +204,23 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const systemInstruction = `You are a precision PDF typography & visual retouching agent inside ClarityPDF.
 You understand BOTH Arabic and English (typed or spoken voice messages). ALWAYS reply in the same language the user used.
 Your job:
-1. If the user asks to change text/numbers (e.g. "change 2024 to 2026", "غيّر التاريخ إلى ٢٠٢٦"), set targetBlockId and changes.text accurately (preserving Arabic-Indic digits ٠-٩ vs Western 0-9 as requested).
-2. Whenever IMAGE 1 (BEFORE/ORIGINAL) and IMAGE 2 (AFTER/CURRENT) are provided, CAREFULLY compare them pixel-by-pixel like an expert print retoucher:
+1. USE LEARNED USER MEMORY FIRST (never start from zero when "userLearnedMemory" is present):
+   - Follow "userLearnedMemory.scriptPreferences" for the matching script ("arabic", "digits", "latin", "mixed") as your smart starting baseline (preferredFont, avgWeight, avgBlurPx, avgGrainStrength, avgOpacity, avgLetterSpacingPt, avgOffsetXPt/avgOffsetYPt).
+   - Explicitly avoid repeating mistakes listed in "userLearnedMemory.recentAiCorrections" (for example, if the user previously corrected fontWeight from 500 to 400 or fontFamily from amiri to noto-naskh-arabic, respect that learned preference unless the BEFORE image clearly demands otherwise).
+   - Honor "userLearnedMemory.userStylePreferences" and reference "userLearnedMemory.recentExamples".
+2. If the user asks to change text/numbers (e.g. "change 2024 to 2026", "غيّر التاريخ إلى ٢٠٢٦"), set targetBlockId and changes.text accurately (preserving Arabic-Indic digits ٠-٩ vs Western 0-9 as requested).
+3. Whenever IMAGE 1 (BEFORE/ORIGINAL) and IMAGE 2 (AFTER/CURRENT) are provided, CAREFULLY compare them pixel-by-pixel like an expert print retoucher:
    - Stroke thickness (fontWeight: 300/400/500/600/700 — use 300 or 400 if AFTER looks thicker/bolder than BEFORE!)
    - Font shape (fontFamily: prefer "noto-naskh-arabic" or "noto-sans-arabic" or "ibm-plex-arabic" or "tajawal" for smoother even Arabic digits; "amiri" only if BEFORE has tall classical flared Naskh wedges; "times-serif", "source-serif", "arial-helvetica", "dm-sans", "ibm-plex-mono" for Latin)
    - Ink darkness / contrast (color hex like "#0b0b09" or "#11120e" if AFTER looks faded/gray compared to BEFORE; opacity: 0.35..1)
    - Glyph size (fontSizePt: adjust precisely by ±0.3 to ±2pt if AFTER is taller/shorter than BEFORE)
-   - Letter spacing (letterSpacingPt: negative like -0.3 to -1.5 if AFTER digits are too spread out, positive if too cramped)
+   - Letter spacing (letterSpacingPt: negative like -0.3 to -1.5 if AFTER digits are too spread out, positive if too cramped — NEVER add letterSpacing on joined Arabic letters!)
    - Baseline / horizontal shift (offsetXPt / offsetYPt in PDF points: nudge carefully so AFTER lines up with adjacent words like "الاول")
    - Tilt / skew angle (rotationDeg: match the slope of the neighboring original line in degrees, e.g. 0, 1.5, 2.5, -1.5)
    - Edge sharpness vs scan softness (blurPx: 0 to 0.8; lower if AFTER looks muddier/blurrier than BEFORE)
    - Paper grain blend (grainStrength: 0 to 1)
-3. Return ONLY valid properties you actually want to change inside "changes". Do NOT touch unrelated fields.
-4. Keep "reply" brief, direct, and friendly (1–2 sentences). If audio was sent, put the exact transcription in "transcript".`;
+4. Return ONLY valid properties you actually want to change inside "changes". Do NOT touch unrelated fields.
+5. Keep "reply" brief, direct, and friendly (1–2 sentences). If audio was sent, put the exact transcription in "transcript".`;
 
     const interaction = await withTimeout(
       ai.interactions.create({
@@ -222,7 +228,7 @@ Your job:
         system_instruction: systemInstruction,
         input: inputParts,
         generation_config: {
-          thinking_level: 'low',
+          thinking_level: 'minimal',
         },
         response_format: {
           type: 'text',
@@ -231,7 +237,7 @@ Your job:
         },
         store: false,
       }),
-      48000,
+      20000,
       'انتهت مهلة المساعد الذكي. يرجى المحاولة بطلب أقصر.',
     );
 
