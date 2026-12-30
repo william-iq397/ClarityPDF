@@ -33,23 +33,23 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
   const activeError = localError || error;
 
   return (
-    <div dir="rtl" className="min-h-screen flex flex-col bg-[#f4f5f7] text-[#111827]">
-      <header className="h-14 px-6 flex items-center justify-between border-b border-[#e2e5ea] bg-white">
-        <span dir="ltr" className="text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
+    <div dir="rtl" className="min-h-[100dvh] flex flex-col bg-[#f4f5f7] text-[#111827]">
+      <header className="h-12 sm:h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-[#e2e5ea] bg-white">
+        <span dir="ltr" className="text-[16px] sm:text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
           ClarityPDF
         </span>
-        <span className="text-xs text-[#6b7280] whitespace-nowrap shrink-0">
+        <span className="text-[11px] sm:text-xs text-[#6b7280] truncate">
           محرر النصوص وتنسيق ملفات PDF
         </span>
       </header>
 
-      <main className="flex-1 flex items-center justify-center px-6 py-12">
+      <main className="flex-1 flex items-center justify-center px-4 py-8 sm:px-6 sm:py-12">
         <div className="w-full max-w-[560px]">
-          <div className="text-center mb-8">
-            <h1 className="text-[clamp(1.7rem,3vw,2.25rem)] font-bold tracking-tight text-[#111827] leading-[1.25] mb-3 [text-wrap:balance]">
+          <div className="text-center mb-6 sm:mb-8">
+            <h1 className="text-[clamp(1.45rem,4.5vw,2.25rem)] font-bold tracking-tight text-[#111827] leading-[1.3] mb-2.5 sm:mb-3 [text-wrap:balance]">
               عدّل أي ملف PDF مع الحفاظ على شكله الأصلي تماماً
             </h1>
-            <p className="text-[15px] text-[#4b5563] leading-relaxed max-w-[46ch] mx-auto">
+            <p className="text-sm sm:text-[15px] text-[#4b5563] leading-relaxed max-w-[46ch] mx-auto">
               ارفع ملف PDF رقمي أو ممسوح ضوئياً. عدّل العربية أو الإنجليزية أو الأرقام مع مطابقة الخط ولون الحبر والتنسيق الأصلي بدقة.
             </p>
           </div>
@@ -71,7 +71,7 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
               }
             }}
             aria-label="رفع ملف PDF"
-            className={`group rounded-2xl border bg-white px-8 py-14 text-center transition-all duration-150 ${
+            className={`group rounded-2xl border bg-white px-5 py-10 sm:px-8 sm:py-14 text-center transition-all duration-150 ${
               isDragging
                 ? 'border-[#2563eb] ring-4 ring-[#2563eb]/10 bg-[#f8faff]'
                 : 'border-[#d8dde6] hover:border-[#94a3b8]'

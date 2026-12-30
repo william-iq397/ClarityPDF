@@ -178,7 +178,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
   return (
     <aside
       dir="rtl"
-      className="w-[300px] shrink-0 border-r border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden"
+      className="w-[min(340px,92vw)] lg:w-[300px] shrink-0 border-r border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
     >
       {/* Header */}
       <div className="h-11 px-3.5 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
@@ -311,7 +311,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
       </div>
 
       {/* Composer */}
-      <div className="p-3 border-t border-[#e2e5ea] bg-white shrink-0">
+      <div className="p-3 pb-[max(12px,env(safe-area-inset-bottom))] border-t border-[#e2e5ea] bg-white shrink-0">
         {micError && (
           <div className="mb-2 flex items-start justify-between gap-2 rounded-lg bg-red-50 border border-red-200 px-2.5 py-1.5 text-[11px] text-red-700">
             <span>{micError}</span>
@@ -360,13 +360,13 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
                 }
               }}
               placeholder="اكتب طلبك أو أرسل رسالة صوتية…"
-              className="flex-1 min-h-[38px] max-h-28 resize-none rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
+              className="flex-1 min-h-[40px] sm:min-h-[38px] max-h-28 resize-none rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-base sm:text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
             />
             <button
               onClick={() => void handleStartRecording()}
               disabled={isBusy}
               title="تسجيل رسالة صوتية (بالعربية أو الإنجليزية)"
-              className="w-[38px] h-[38px] rounded-lg border border-[#d1d5db] bg-white text-[#374151] hover:bg-[#f3f4f6] flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors"
+              className="w-[40px] h-[40px] sm:w-[38px] sm:h-[38px] rounded-lg border border-[#d1d5db] bg-white text-[#374151] hover:bg-[#f3f4f6] flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors"
             >
               <Mic className="w-4 h-4" />
             </button>
@@ -374,7 +374,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
               onClick={submitText}
               disabled={isBusy || !input.trim()}
               title="إرسال الرسالة"
-              className="w-[38px] h-[38px] rounded-lg bg-[#111827] text-white hover:bg-[#1f2937] flex items-center justify-center shrink-0 disabled:opacity-35 transition-colors"
+              className="w-[40px] h-[40px] sm:w-[38px] sm:h-[38px] rounded-lg bg-[#111827] text-white hover:bg-[#1f2937] flex items-center justify-center shrink-0 disabled:opacity-35 transition-colors"
             >
               <SendHorizontal className="w-4 h-4 rotate-180" />
             </button>

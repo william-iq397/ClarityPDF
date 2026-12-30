@@ -76,10 +76,26 @@ export default function App() {
   const [leftOpen, setLeftOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
   );
-  const [rightOpen, setRightOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 1024 : true,
+  );
   const [agentMessages, setAgentMessages] = useState<AgentMessage[]>([]);
   const [isAgentBusy, setIsAgentBusy] = useState(false);
   const [showCutMarginOutline, setShowCutMarginOutline] = useState(false);
+
+  const openLeftPanel = useCallback(() => {
+    setLeftOpen(true);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setRightOpen(false);
+    }
+  }, []);
+
+  const openRightPanel = useCallback(() => {
+    setRightOpen(true);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      setLeftOpen(false);
+    }
+  }, []);
 
   // Preload key Arabic + Latin fonts quietly on mount for crisp immediate rendering
   useEffect(() => {
@@ -117,12 +133,17 @@ export default function App() {
 
   const fitPageToViewport = useCallback(
     (pageWpt: number) => {
+      const isDesktop = window.innerWidth >= 1024;
+      const showThumbRail = window.innerWidth >= 640 && pages.length > 1;
       const sideW =
-        (pages.length > 1 ? 104 : 0) + (leftOpen ? 300 : 0) + (rightOpen ? 292 : 0) + 72;
+        (showThumbRail ? 104 : 0) +
+        (isDesktop && leftOpen ? 300 : 0) +
+        (isDesktop && rightOpen ? 292 : 0) +
+        (isDesktop ? 72 : 24);
       const availW = window.innerWidth - sideW;
-      if (availW > 200 && pageWpt > 0) {
+      if (availW > 180 && pageWpt > 0) {
         const ideal = availW / (pageWpt * 1.333);
-        setZoom(Number(Math.max(0.45, Math.min(1.5, ideal)).toFixed(2)));
+        setZoom(Number(Math.max(0.25, Math.min(1.5, ideal)).toFixed(2)));
       }
     },
     [pages.length, leftOpen, rightOpen],
@@ -198,12 +219,17 @@ export default function App() {
         setCurrentPageIndex(0);
 
         const first = initialPages[0];
+        const isDesktop = window.innerWidth >= 1024;
+        const showThumbRail = window.innerWidth >= 640 && session.pageCount > 1;
         const sideW =
-          (session.pageCount > 1 ? 104 : 0) + (leftOpen ? 300 : 0) + (rightOpen ? 292 : 0) + 72;
+          (showThumbRail ? 104 : 0) +
+          (isDesktop && leftOpen ? 300 : 0) +
+          (isDesktop && rightOpen ? 292 : 0) +
+          (isDesktop ? 72 : 24);
         const availW = window.innerWidth - sideW;
-        if (availW > 200 && first.widthPt > 0) {
+        if (availW > 180 && first.widthPt > 0) {
           const ideal = availW / (first.widthPt * 1.333);
-          setZoom(Number(Math.max(0.45, Math.min(1.35, ideal)).toFixed(2)));
+          setZoom(Number(Math.max(0.25, Math.min(1.35, ideal)).toFixed(2)));
         }
 
         await ensurePageRendered(0, session);
@@ -815,9 +841,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleRedo, handleUndo, tool]);
 
-  // Focus text editor gently when user selects a block
+  // Focus text editor gently when user selects a block (only when editor drawer is open on desktop)
   useEffect(() => {
-    if (!selectedBlockId) return;
+    if (!selectedBlockId || !rightOpen) return;
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return;
     const t = setTimeout(() => {
       const el = document.getElementById('block-text-input') as HTMLTextAreaElement | null;
       if (el && document.activeElement !== el) {
@@ -825,7 +852,7 @@ export default function App() {
       }
     }, 30);
     return () => clearTimeout(t);
-  }, [selectedBlockId]);
+  }, [selectedBlockId, rightOpen]);
 
   if (!fileName || pages.length === 0) {
     return (
@@ -838,7 +865,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen flex flex-col bg-[#f4f5f7] text-[#111827] overflow-hidden">
+    <div className="h-[100dvh] flex flex-col bg-[#f4f5f7] text-[#111827] overflow-hidden">
       <input
         ref={openInputRef}
         type="file"
@@ -852,19 +879,20 @@ export default function App() {
       />
 
       {/* Minimal Top Bar */}
-      <header dir="rtl" className="h-14 px-4 border-b border-[#e2e5ea] bg-white flex items-center justify-between gap-4 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <header dir="rtl" className="h-12 sm:h-14 px-2.5 sm:px-4 border-b border-[#e2e5ea] bg-white flex items-center justify-between gap-2 sm:gap-4 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
           {!rightOpen && (
             <button
-              onClick={() => setRightOpen(true)}
+              onClick={openRightPanel}
               title="إظهار المحرر اليدوي"
-              className="h-8 px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              aria-label="إظهار المحرر اليدوي"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <PanelRight className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">المحرر</span>
             </button>
           )}
-          <span dir="ltr" className="text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
+          <span dir="ltr" className="text-[15px] sm:text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
             ClarityPDF
           </span>
           <span className="text-[#d1d5db] hidden sm:inline" aria-hidden="true">
@@ -882,10 +910,12 @@ export default function App() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <button
             onClick={() => openInputRef.current?.click()}
-            className="h-9 px-3 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            title="فتح ملف PDF"
+            aria-label="فتح ملف PDF"
+            className="h-8 sm:h-9 px-2 sm:px-3 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <FolderOpen className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">فتح PDF</span>
@@ -894,21 +924,27 @@ export default function App() {
           <button
             onClick={handleDownloadPdf}
             disabled={isExporting}
-            className="h-9 px-3.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1f2937] disabled:opacity-60 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+            className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1f2937] disabled:opacity-60 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             {isExporting ? (
               <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
             ) : (
               <Download className="w-3.5 h-3.5" />
             )}
-            <span>{totalEditedCount > 0 ? `تنزيل PDF (${totalEditedCount})` : 'تنزيل PDF'}</span>
+            <span className="sm:hidden">
+              {totalEditedCount > 0 ? `تنزيل (${totalEditedCount})` : 'تنزيل'}
+            </span>
+            <span className="hidden sm:inline">
+              {totalEditedCount > 0 ? `تنزيل PDF (${totalEditedCount})` : 'تنزيل PDF'}
+            </span>
           </button>
 
           {!leftOpen && (
             <button
-              onClick={() => setLeftOpen(true)}
+              onClick={openLeftPanel}
               title="إظهار المساعد الذكي"
-              className="h-9 px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+              aria-label="إظهار المساعد الذكي"
+              className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <PanelLeft className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">المساعد</span>
@@ -919,20 +955,29 @@ export default function App() {
 
       {/* Main Workspace (physical LTR ordering keeps AI Assistant on the left & Manual Editor on the right) */}
       <div dir="ltr" className="flex-1 flex min-h-0 overflow-hidden relative">
-        {/* Collapsible Left AI Assistant Chat Panel */}
+        {/* Collapsible Left AI Assistant Chat Panel (overlay drawer on < lg, docked sidebar on >= lg) */}
         {leftOpen && (
-          <AgentChatPanel
-            messages={agentMessages}
-            selectedBlock={selectedBlock}
-            isBusy={isAgentBusy}
-            hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
-            onSendText={(text) => void sendToAgent({ message: text })}
-            onSendVoice={(audioBase64, audioMimeType) =>
-              void sendToAgent({ audioBase64, audioMimeType })
-            }
-            onAutoMatch={handleAutoMatch}
-            onCollapse={() => setLeftOpen(false)}
-          />
+          <>
+            <div
+              className="fixed inset-0 z-30 bg-black/35 lg:hidden"
+              onClick={() => setLeftOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="fixed inset-y-0 left-0 z-40 flex lg:static lg:z-auto">
+              <AgentChatPanel
+                messages={agentMessages}
+                selectedBlock={selectedBlock}
+                isBusy={isAgentBusy}
+                hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
+                onSendText={(text) => void sendToAgent({ message: text })}
+                onSendVoice={(audioBase64, audioMimeType) =>
+                  void sendToAgent({ audioBase64, audioMimeType })
+                }
+                onAutoMatch={handleAutoMatch}
+                onCollapse={() => setLeftOpen(false)}
+              />
+            </div>
+          </>
         )}
 
         {/* Optional Thumbnail Rail (only shown for multi-page PDFs) */}
@@ -987,14 +1032,14 @@ export default function App() {
         {/* Central PDF Viewport */}
         <div ref={viewportWrapRef} className="flex-1 flex flex-col min-w-0 relative">
           {errorBanner && (
-            <div dir="rtl" className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-3.5 py-2 text-xs text-red-700 shrink-0">
+            <div dir="rtl" className="mx-3 sm:mx-4 mt-3 flex items-center justify-between gap-2 sm:gap-3 rounded-lg border border-red-200 bg-red-50 px-3 sm:px-3.5 py-2 text-xs text-red-700 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <AlertCircle className="w-4 h-4 shrink-0" />
-                <span className="truncate">{errorBanner}</span>
+                <span className="line-clamp-2 sm:truncate">{errorBanner}</span>
               </div>
               <button
                 onClick={() => setErrorBanner(null)}
-                className="p-0.5 hover:bg-red-100 rounded"
+                className="p-0.5 hover:bg-red-100 rounded shrink-0"
                 aria-label="إغلاق التنبيه"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1021,10 +1066,42 @@ export default function App() {
             />
           )}
 
+          {/* Mobile contextual action bar when a text box is selected and drawers are closed */}
+          {selectedBlock && !leftOpen && !rightOpen && (
+            <div
+              dir="rtl"
+              className="lg:hidden absolute bottom-[calc(max(12px,env(safe-area-inset-bottom))+58px)] left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#111827] text-white shadow-lg max-w-[calc(100%-16px)]"
+            >
+              <span className="text-[11px] text-white/80 truncate max-w-[110px]">
+                {selectedBlock.text || 'نص فارغ'}
+              </span>
+              <span className="w-px h-4 bg-white/20 shrink-0" />
+              <button
+                onClick={openRightPanel}
+                className="h-7 px-2.5 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-medium whitespace-nowrap shrink-0"
+              >
+                تعديل النص
+              </button>
+              <button
+                onClick={openLeftPanel}
+                className="h-7 px-2.5 rounded-lg bg-[#2563eb] hover:bg-[#1d4ed8] text-[11px] font-medium whitespace-nowrap shrink-0"
+              >
+                المساعد
+              </button>
+              <button
+                onClick={() => setSelectedBlockId(null)}
+                aria-label="إلغاء التحديد"
+                className="w-6 h-6 rounded-md flex items-center justify-center text-white/70 hover:text-white shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* Compact Floating Bottom Toolbar */}
           <div
             dir="rtl"
-            className="absolute bottom-5 left-1/2 -translate-x-1/2 flex items-center gap-1 px-2 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#dce1e8] shadow-[0_8px_24px_-6px_rgba(15,23,42,0.16)] max-w-[95%]"
+            className="absolute bottom-[max(12px,env(safe-area-inset-bottom))] sm:bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-1.5 sm:px-2 py-1.5 rounded-xl bg-white/95 backdrop-blur border border-[#dce1e8] shadow-[0_8px_24px_-6px_rgba(15,23,42,0.16)] max-w-[calc(100%-16px)] overflow-x-auto no-scrollbar"
           >
             {/* Page Nav */}
             {pages.length > 1 && (
@@ -1033,55 +1110,55 @@ export default function App() {
                   onClick={() => void handleSelectPage(currentPageIndex - 1)}
                   disabled={currentPageIndex === 0}
                   title="الصفحة السابقة"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
+                  className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 shrink-0"
                 >
                   <ChevronRight className="w-4 h-4" />
                 </button>
-                <span dir="ltr" className="px-1.5 text-xs font-mono-tabular text-[#374151] whitespace-nowrap">
+                <span dir="ltr" className="px-1.5 text-xs font-mono-tabular text-[#374151] whitespace-nowrap shrink-0">
                   {currentPageIndex + 1} / {pages.length}
                 </span>
                 <button
                   onClick={() => void handleSelectPage(currentPageIndex + 1)}
                   disabled={currentPageIndex >= pages.length - 1}
                   title="الصفحة التالية"
-                  className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
+                  className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 shrink-0"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
-                <div className="w-px h-5 bg-[#e5e7eb] mx-1" />
+                <div className="w-px h-5 bg-[#e5e7eb] mx-1 shrink-0" />
               </>
             )}
 
             {/* Zoom */}
             <button
-              onClick={() => setZoom((z) => Number(Math.max(0.4, z - 0.15).toFixed(2)))}
+              onClick={() => setZoom((z) => Number(Math.max(0.25, z - 0.15).toFixed(2)))}
               title="تصغير"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6]"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] shrink-0"
             >
               <Minus className="w-3.5 h-3.5" />
             </button>
             <button
               onClick={() => currentPage && fitPageToViewport(currentPage.widthPt)}
               title="ملاءمة عرض الصفحة"
-              className="px-1.5 h-8 rounded-lg text-xs font-mono-tabular text-[#374151] hover:bg-[#f3f4f6] whitespace-nowrap"
+              className="px-1.5 h-9 sm:h-8 rounded-lg text-xs font-mono-tabular text-[#374151] hover:bg-[#f3f4f6] whitespace-nowrap shrink-0"
             >
               {Math.round(zoom * 100)}%
             </button>
             <button
               onClick={() => setZoom((z) => Number(Math.min(2.6, z + 0.15).toFixed(2)))}
               title="تكبير"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6]"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] shrink-0"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
 
-            <div className="w-px h-5 bg-[#e5e7eb] mx-1" />
+            <div className="w-px h-5 bg-[#e5e7eb] mx-1 shrink-0" />
 
             {/* Tools */}
             <button
               onClick={() => setTool('select')}
               title="تحديد وتعديل النص"
-              className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tool === 'select'
                   ? 'bg-[#eef2ff] text-[#2563eb]'
                   : 'text-[#374151] hover:bg-[#f3f4f6]'
@@ -1094,7 +1171,7 @@ export default function App() {
             <button
               onClick={() => setTool((t) => (t === 'draw-ocr' ? 'select' : 'draw-ocr'))}
               title="ارسم مربعاً محكماً حول أي نص أو رقم أو منطقة فاتت المسح"
-              className={`h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              className={`h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                 tool === 'draw-ocr'
                   ? 'bg-[#2563eb] text-white'
                   : 'text-[#374151] hover:bg-[#f3f4f6]'
@@ -1108,7 +1185,7 @@ export default function App() {
               onClick={() => void handleRunDeepDetect()}
               disabled={isAnalyzingPage}
               title="مسح الصفحة كاملة لاستخراج النصوص العربية والإنجليزية والأرقام"
-              className={`h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors ${
+              className={`h-9 sm:h-8 px-3 rounded-lg flex items-center gap-1.5 text-xs font-medium disabled:opacity-50 whitespace-nowrap shrink-0 transition-colors ${
                 (currentPage?.blocks.length ?? 0) === 0
                   ? 'bg-[#111827] text-white hover:bg-[#1f2937]'
                   : 'text-[#374151] hover:bg-[#f3f4f6]'
@@ -1122,16 +1199,17 @@ export default function App() {
               <span>{isAnalyzingPage ? 'جارٍ المسح…' : 'مسح الصفحة'}</span>
             </button>
 
-            <div className="w-px h-5 bg-[#e5e7eb] mx-1" />
+            <div className="w-px h-5 bg-[#e5e7eb] mx-1 shrink-0" />
 
             {/* Compare Original (hold to peek) */}
             <button
               onPointerDown={() => setCompareOriginal(true)}
               onPointerUp={() => setCompareOriginal(false)}
               onPointerLeave={() => setCompareOriginal(false)}
+              onPointerCancel={() => setCompareOriginal(false)}
               disabled={totalEditedCount === 0}
               title="اضغط مطولاً للمقارنة مع الملف الأصلي"
-              className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 select-none whitespace-nowrap shrink-0"
+              className="h-9 sm:h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-xs font-medium text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 select-none whitespace-nowrap shrink-0"
             >
               <Eye className="w-3.5 h-3.5" />
               <span className="hidden lg:inline">مقارنة</span>
@@ -1142,7 +1220,7 @@ export default function App() {
               onClick={handleUndo}
               disabled={historyPast.length === 0}
               title="تراجع"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 shrink-0"
             >
               <Redo2 className="w-3.5 h-3.5" />
             </button>
@@ -1150,7 +1228,7 @@ export default function App() {
               onClick={handleRedo}
               disabled={historyFuture.length === 0}
               title="إعادة"
-              className="w-8 h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35"
+              className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-[#374151] hover:bg-[#f3f4f6] disabled:opacity-35 shrink-0"
             >
               <Undo2 className="w-3.5 h-3.5" />
             </button>
@@ -1158,7 +1236,7 @@ export default function App() {
 
           {/* Active tool hint strip */}
           {tool !== 'select' && (
-            <div dir="rtl" className="absolute top-4 left-1/2 -translate-x-1/2 px-3.5 py-1.5 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2">
+            <div dir="rtl" className="absolute top-3 sm:top-4 left-1/2 -translate-x-1/2 z-20 px-3.5 py-1.5 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center justify-center gap-2 max-w-[calc(100%-24px)] text-center sm:whitespace-nowrap">
               <span>
                 {tool === 'draw-ocr'
                   ? 'اسحب مربعاً فوق أي نص أو رقم أو مساحة فارغة للتعديل'
@@ -1166,7 +1244,7 @@ export default function App() {
               </span>
               <button
                 onClick={() => setTool('select')}
-                className="text-white/70 hover:text-white underline text-[11px]"
+                className="text-white/70 hover:text-white underline text-[11px] shrink-0"
               >
                 إلغاء
               </button>
@@ -1175,29 +1253,38 @@ export default function App() {
 
           {/* Subtle Toast */}
           {toastMsg && (
-            <div dir="rtl" className="absolute top-4 right-4 px-3.5 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2 pointer-events-none">
-              <Check className="w-3.5 h-3.5 text-emerald-400" />
-              <span>{toastMsg}</span>
+            <div dir="rtl" className="absolute top-3 right-3 sm:top-4 sm:right-4 z-20 px-3.5 py-2 rounded-lg bg-[#111827] text-white text-xs font-medium shadow-lg flex items-center gap-2 pointer-events-none max-w-[calc(100%-24px)]">
+              <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+              <span className="truncate">{toastMsg}</span>
             </div>
           )}
         </div>
 
-        {/* Collapsible Right Manual Inspector Sidebar */}
+        {/* Collapsible Right Manual Inspector Sidebar (overlay drawer on < lg, docked sidebar on >= lg) */}
         {rightOpen && (
-          <InspectorPanel
-            blocks={currentPage?.blocks ?? []}
-            selectedBlock={selectedBlock}
-            onSelectBlock={setSelectedBlockId}
-            onUpdateBlock={handleUpdateBlock}
-            onResetBlock={handleResetBlock}
-            onDeleteBlock={handleDeleteBlock}
-            eyedropperActive={tool === 'eyedropper'}
-            onToggleEyedropper={() => setTool((t) => (t === 'eyedropper' ? 'select' : 'eyedropper'))}
-            onRunDeepDetect={() => void handleRunDeepDetect()}
-            isAnalyzing={isAnalyzingPage}
-            onCollapse={() => setRightOpen(false)}
-            onCutMarginHoverChange={setShowCutMarginOutline}
-          />
+          <>
+            <div
+              className="fixed inset-0 z-30 bg-black/35 lg:hidden"
+              onClick={() => setRightOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="fixed inset-y-0 right-0 z-40 flex lg:static lg:z-auto">
+              <InspectorPanel
+                blocks={currentPage?.blocks ?? []}
+                selectedBlock={selectedBlock}
+                onSelectBlock={setSelectedBlockId}
+                onUpdateBlock={handleUpdateBlock}
+                onResetBlock={handleResetBlock}
+                onDeleteBlock={handleDeleteBlock}
+                eyedropperActive={tool === 'eyedropper'}
+                onToggleEyedropper={() => setTool((t) => (t === 'eyedropper' ? 'select' : 'eyedropper'))}
+                onRunDeepDetect={() => void handleRunDeepDetect()}
+                isAnalyzing={isAnalyzingPage}
+                onCollapse={() => setRightOpen(false)}
+                onCutMarginHoverChange={setShowCutMarginOutline}
+              />
+            </div>
+          </>
         )}
       </div>
     </div>

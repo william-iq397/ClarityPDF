@@ -62,14 +62,14 @@ const HANDLE_DEFS: Array<{
   shapeClass: string;
   cursor: string;
 }> = [
-  { id: 'nw', posClass: '-top-2 -left-2', shapeClass: 'w-2.5 h-2.5 rounded-[2px]', cursor: 'nwse-resize' },
-  { id: 'n', posClass: '-top-1.5 left-1/2 -translate-x-1/2', shapeClass: 'w-4 h-1.5 rounded-full', cursor: 'ns-resize' },
-  { id: 'ne', posClass: '-top-2 -right-2', shapeClass: 'w-2.5 h-2.5 rounded-[2px]', cursor: 'nesw-resize' },
-  { id: 'e', posClass: 'top-1/2 -right-1.5 -translate-y-1/2', shapeClass: 'w-1.5 h-4 rounded-full', cursor: 'ew-resize' },
-  { id: 'se', posClass: '-bottom-2 -right-2', shapeClass: 'w-2.5 h-2.5 rounded-[2px]', cursor: 'nwse-resize' },
-  { id: 's', posClass: '-bottom-1.5 left-1/2 -translate-x-1/2', shapeClass: 'w-4 h-1.5 rounded-full', cursor: 'ns-resize' },
-  { id: 'sw', posClass: '-bottom-2 -left-2', shapeClass: 'w-2.5 h-2.5 rounded-[2px]', cursor: 'nesw-resize' },
-  { id: 'w', posClass: 'top-1/2 -left-1.5 -translate-y-1/2', shapeClass: 'w-1.5 h-4 rounded-full', cursor: 'ew-resize' },
+  { id: 'nw', posClass: '-top-2 -left-2 sm:-top-1.5 sm:-left-1.5', shapeClass: 'w-3.5 h-3.5 sm:w-2.5 sm:h-2.5 rounded-[2px]', cursor: 'nwse-resize' },
+  { id: 'n', posClass: '-top-1.5 left-1/2 -translate-x-1/2', shapeClass: 'w-5 h-2 sm:w-4 sm:h-1.5 rounded-full', cursor: 'ns-resize' },
+  { id: 'ne', posClass: '-top-2 -right-2 sm:-top-1.5 sm:-right-1.5', shapeClass: 'w-3.5 h-3.5 sm:w-2.5 sm:h-2.5 rounded-[2px]', cursor: 'nesw-resize' },
+  { id: 'e', posClass: 'top-1/2 -right-1.5 -translate-y-1/2', shapeClass: 'w-2 h-5 sm:w-1.5 sm:h-4 rounded-full', cursor: 'ew-resize' },
+  { id: 'se', posClass: '-bottom-2 -right-2 sm:-bottom-1.5 sm:-right-1.5', shapeClass: 'w-3.5 h-3.5 sm:w-2.5 sm:h-2.5 rounded-[2px]', cursor: 'nwse-resize' },
+  { id: 's', posClass: '-bottom-1.5 left-1/2 -translate-x-1/2', shapeClass: 'w-5 h-2 sm:w-4 sm:h-1.5 rounded-full', cursor: 'ns-resize' },
+  { id: 'sw', posClass: '-bottom-2 -left-2 sm:-bottom-1.5 sm:-left-1.5', shapeClass: 'w-3.5 h-3.5 sm:w-2.5 sm:h-2.5 rounded-[2px]', cursor: 'nesw-resize' },
+  { id: 'w', posClass: 'top-1/2 -left-1.5 -translate-y-1/2', shapeClass: 'w-2 h-5 sm:w-1.5 sm:h-4 rounded-full', cursor: 'ew-resize' },
 ];
 
 export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
@@ -386,9 +386,9 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
     selectedPad.top > 0 || selectedPad.right > 0 || selectedPad.bottom > 0 || selectedPad.left > 0;
 
   return (
-    <div className="flex-1 overflow-auto canvas-backdrop flex items-start justify-center p-8">
+    <div className="flex-1 overflow-auto overscroll-contain canvas-backdrop p-3 sm:p-6 lg:p-8 pb-28 sm:pb-24">
       <div
-        className="relative bg-white shadow-[0_12px_36px_-10px_rgba(15,23,42,0.22),0_0_0_1px_rgba(15,23,42,0.06)] shrink-0"
+        className="relative mx-auto bg-white shadow-[0_12px_36px_-10px_rgba(15,23,42,0.22),0_0_0_1px_rgba(15,23,42,0.06)] shrink-0"
         style={{
           width: displayWidthPx,
           height: displayHeightPx,
@@ -413,9 +413,9 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
           }}
           className={`absolute inset-0 ${
             tool === 'draw-ocr'
-              ? 'cursor-crosshair'
+              ? 'cursor-crosshair touch-none'
               : tool === 'eyedropper'
-                ? 'cursor-crosshair'
+                ? 'cursor-crosshair touch-none'
                 : 'cursor-default'
           }`}
         >
@@ -494,20 +494,20 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
               className="absolute z-20 border-[1.5px] border-[#2563eb] bg-[#2563eb]/[0.03] cursor-move select-none touch-none"
             >
               {/* Rotation stem & knob */}
-              <div className="absolute -top-6 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none">
+              <div className="absolute -top-8 sm:-top-6 left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none">
                 <div
                   onPointerDown={(e) => beginTransform(e, selectedBlock, 'rotate')}
                   title="اسحب للتدوير"
-                  className="pointer-events-auto relative w-3 h-3 rounded-full bg-white border-[1.5px] border-[#2563eb] shadow-sm cursor-grab active:cursor-grabbing flex items-center justify-center hover:scale-110 transition-transform"
+                  className="pointer-events-auto relative w-4 h-4 sm:w-3 sm:h-3 rounded-full bg-white border-[1.5px] border-[#2563eb] shadow-sm cursor-grab active:cursor-grabbing flex items-center justify-center hover:scale-110 transition-transform touch-none"
                 >
-                  <span className="absolute -inset-1.5" />
+                  <span className="absolute -inset-3 sm:-inset-1.5" />
                   {activeAngleReadout !== null && (
-                    <span className="absolute left-4 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[#111827] text-white text-[10px] font-mono-tabular whitespace-nowrap pointer-events-none shadow">
+                    <span className="absolute left-5 sm:left-4 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-[#111827] text-white text-[10px] font-mono-tabular whitespace-nowrap pointer-events-none shadow">
                       {activeAngleReadout.toFixed(1)}°
                     </span>
                   )}
                 </div>
-                <div className="w-px h-3 bg-[#2563eb]" />
+                <div className="w-px h-4 sm:h-3 bg-[#2563eb]" />
               </div>
 
               {/* 8 Resize handles (corners + edges) */}
@@ -520,7 +520,7 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
                   title="تغيير الحجم"
                 >
                   {/* Generous invisible hit area for effortless grabbing */}
-                  <span className="absolute -inset-2" />
+                  <span className="absolute -inset-3.5 sm:-inset-2" />
                 </div>
               ))}
             </div>

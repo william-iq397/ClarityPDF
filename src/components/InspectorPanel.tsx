@@ -81,7 +81,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return (
       <aside
         dir="rtl"
-        className="w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden"
+        className="w-[min(340px,92vw)] lg:w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
       >
         <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
           <button
@@ -123,7 +123,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-5">
+        <div className="flex-1 overflow-y-auto px-4 py-4 pb-[max(24px,env(safe-area-inset-bottom))] space-y-5">
           {/* Content Editor */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -164,7 +164,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 onUpdateBlock(selectedBlock.id, (b) => b, true);
               }}
               placeholder="اكتب النص البديل…"
-              className="w-full rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-sm text-[#111827] leading-relaxed focus:bg-white focus:border-[#2563eb] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 resize-y"
+              className="w-full rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-base sm:text-sm text-[#111827] leading-relaxed focus:bg-white focus:border-[#2563eb] focus:outline-none focus:ring-2 focus:ring-[#2563eb]/15 resize-y"
             />
             {selectedBlock.originalText && selectedBlock.text !== selectedBlock.originalText && (
               <p className="mt-1.5 text-[11px] text-[#6b7280] truncate" dir="auto" title={selectedBlock.originalText}>
@@ -721,7 +721,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   return (
     <aside
       dir="rtl"
-      className="w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden"
+      className="w-[min(340px,92vw)] lg:w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
     >
       <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
@@ -750,7 +750,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="ابحث عن نص أو رقم…"
-            className="w-full h-8 pr-8 pl-3 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
+            className="w-full h-9 sm:h-8 pr-8 pl-3 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] text-base sm:text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
           />
         </div>
 
