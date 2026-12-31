@@ -3,7 +3,7 @@
 // Set SHOW_TOKEN_USAGE_TRACKER = false (or comment out <TokenUsageMonitor /> in App.tsx)
 // whenever you want to hide token & cost counters from end users.
 // ============================================================================
-export const SHOW_TOKEN_USAGE_TRACKER = true;
+export const SHOW_TOKEN_USAGE_TRACKER = false;
 
 export interface TokenUsageMetrics {
   inputTokens: number;
