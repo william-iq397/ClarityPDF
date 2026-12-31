@@ -371,6 +371,13 @@ Your job:
       reply = applied ? 'تم تطبيق التعديل.' : 'لم يتم إجراء أي تعديل.';
     }
 
+    const rawUsage = (interaction as any)?.usage;
+    const inputTokens = Number(rawUsage?.total_input_tokens ?? 0);
+    const outputTokens = Number(rawUsage?.total_output_tokens ?? 0);
+    const thoughtTokens = Number(rawUsage?.total_thought_tokens ?? 0);
+    const cachedTokens = Number(rawUsage?.total_cached_tokens ?? 0);
+    const totalTokens = Number(rawUsage?.total_tokens ?? inputTokens + outputTokens + thoughtTokens);
+
     res.status(200).json({
       transcript: typeof parsed.transcript === 'string' ? parsed.transcript.trim() : undefined,
       reply,
@@ -379,6 +386,16 @@ Your job:
       revert: isRevert,
       changes: validatedEdits[0]?.changes,
       edits: validatedEdits.length > 0 ? validatedEdits : undefined,
+      tokenUsage: rawUsage
+        ? {
+            inputTokens,
+            outputTokens,
+            thoughtTokens,
+            cachedTokens,
+            totalTokens,
+            model: 'gemini-3.5-flash-lite',
+          }
+        : undefined,
     });
   } catch (err: any) {
     const status = err?.status || err?.statusCode;

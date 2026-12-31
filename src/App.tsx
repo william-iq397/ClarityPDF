@@ -61,6 +61,15 @@ import { InspectorPanel } from './components/InspectorPanel';
 import { AgentChatPanel, type AgentMessage } from './components/AgentChatPanel';
 import { PdfCanvasView, type InteractionTool } from './components/PdfCanvasView';
 import { ScanEnhanceModal } from './components/ScanEnhanceModal';
+// === [TOKEN TRACKER START] Comment out to disable token tracking ===
+import { TokenUsageMonitor } from './components/TokenUsageMonitor';
+import {
+  SHOW_TOKEN_USAGE_TRACKER,
+  type TokenRequestKind,
+  type TokenUsageEvent,
+  type TokenUsageMetrics,
+} from './lib/tokenUsage';
+// === [TOKEN TRACKER END] ===
 
 function clonePages(pages: PageState[]): PageState[] {
   return pages.map((p) => ({
@@ -180,6 +189,26 @@ export default function App() {
   const lastCommittedStyleRef = useRef<
     Record<string, { style: TextStyle; offsetXPt: number; offsetYPt: number }>
   >({});
+
+  // === [TOKEN TRACKER START] Comment out to disable token tracking ===
+  const [tokenEvents, setTokenEvents] = useState<TokenUsageEvent[]>([]);
+  const recordTokenEvent = useCallback(
+    (kind: TokenRequestKind, label: string, usage?: TokenUsageMetrics) => {
+      if (!SHOW_TOKEN_USAGE_TRACKER || !usage) return;
+      setTokenEvents((prev) => [
+        ...prev.slice(-49),
+        {
+          id: `tok_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          timestamp: Date.now(),
+          kind,
+          label,
+          usage,
+        },
+      ]);
+    },
+    [],
+  );
+  // === [TOKEN TRACKER END] ===
 
   const openLeftPanel = useCallback(() => {
     setLeftOpen(true);
@@ -569,6 +598,9 @@ export default function App() {
           controller.signal,
         );
         if (controller.signal.aborted) return;
+        // === [TOKEN TRACKER START] ===
+        recordTokenEvent('scan-page', `صفحة ${currentPageIndex + 1}`, result.tokenUsage);
+        // === [TOKEN TRACKER END] ===
         nextBlocks = result.blocks;
         isScannedOrPhoto = result.isScannedOrPhoto;
         estimatedBlur = result.estimatedBlur;
@@ -621,7 +653,7 @@ export default function App() {
         setLocalScanProgress(null);
       }
     }
-  }, [currentPage, currentPageIndex, engineMode, pages, showToast]);
+  }, [currentPage, currentPageIndex, engineMode, pages, recordTokenEvent, showToast]);
 
   const handleDrawRegionComplete = useCallback(
     async (box: BoundingBoxNorm) => {
@@ -665,6 +697,15 @@ export default function App() {
                 controller.signal,
               );
         if (controller.signal.aborted) return;
+        // === [TOKEN TRACKER START] ===
+        if (engineMode === 'ai') {
+          recordTokenEvent(
+            'scan-region',
+            `منطقة (صفحة ${currentPageIndex + 1})`,
+            (result as { tokenUsage?: TokenUsageMetrics }).tokenUsage,
+          );
+        }
+        // === [TOKEN TRACKER END] ===
         setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
         setHistoryFuture([]);
 
@@ -756,7 +797,7 @@ export default function App() {
         }
       }
     },
-    [currentPage, currentPageIndex, engineMode, pages, showToast],
+    [currentPage, currentPageIndex, engineMode, pages, recordTokenEvent, showToast],
   );
 
   const handleUpdateBlock = useCallback(
@@ -1079,6 +1120,9 @@ export default function App() {
               controller.signal,
             );
             if (controller.signal.aborted) return;
+            // === [TOKEN TRACKER START] ===
+            recordTokenEvent('scan-page', `مسح تلقائي (ص ${currentPageIndex + 1})`, scanRes.tokenUsage);
+            // === [TOKEN TRACKER END] ===
             scannedBlocks = scanRes.blocks;
             isScannedOrPhoto = scanRes.isScannedOrPhoto;
             estimatedBlur = scanRes.estimatedBlur;
@@ -1220,6 +1264,15 @@ export default function App() {
           if (!resp.ok) {
             throw new Error(data?.error || 'فشل طلب المساعد الذكي.');
           }
+          // === [TOKEN TRACKER START] ===
+          recordTokenEvent(
+            isVoice ? 'voice-edit' : 'agent-edit',
+            (typeof data.transcript === 'string' && data.transcript.trim()) ||
+              (message ?? '').trim().slice(0, 32) ||
+              'تعديل بالمساعد',
+            data.tokenUsage,
+          );
+          // === [TOKEN TRACKER END] ===
         }
 
         if (isVoice && typeof data.transcript === 'string' && data.transcript.trim()) {
@@ -1417,6 +1470,7 @@ export default function App() {
             beforeThumb,
             afterThumb,
             appliedSummary,
+            tokenUsage: data.tokenUsage,
             error: data.applied === false && rawEdits.length === 0,
           },
         ]);
@@ -1469,7 +1523,7 @@ export default function App() {
         }
       }
     },
-    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, engineMode, isAgentBusy, pages, selectedBlock, selectedBlockId],
+    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, engineMode, isAgentBusy, pages, recordTokenEvent, selectedBlock, selectedBlockId],
   );
 
   const handleCancelAgent = useCallback(() => {
@@ -1638,6 +1692,10 @@ export default function App() {
               <span className="hidden md:inline">بدون AI (0$)</span>
             </button>
           </div>
+
+          {/* === [TOKEN TRACKER START] Comment out this line to hide token usage UI === */}
+          <TokenUsageMonitor events={tokenEvents} onClear={() => setTokenEvents([])} />
+          {/* === [TOKEN TRACKER END] === */}
 
           <button
             onClick={() => openInputRef.current?.click()}

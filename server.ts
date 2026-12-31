@@ -283,11 +283,28 @@ async function startServer() {
             })
         : [];
 
+      const rawUsage = (interaction as any)?.usage;
+      const inputTokens = Number(rawUsage?.total_input_tokens ?? 0);
+      const outputTokens = Number(rawUsage?.total_output_tokens ?? 0);
+      const thoughtTokens = Number(rawUsage?.total_thought_tokens ?? 0);
+      const cachedTokens = Number(rawUsage?.total_cached_tokens ?? 0);
+      const totalTokens = Number(rawUsage?.total_tokens ?? inputTokens + outputTokens + thoughtTokens);
+
       res.json({
         isScannedOrPhoto: Boolean(parsed.scan),
         estimatedBlur: clamp(Number(parsed.blur) || 0, 0, 1),
         estimatedGrain: clamp(Number(parsed.grain) || 0, 0, 1),
         blocks,
+        tokenUsage: rawUsage
+          ? {
+              inputTokens,
+              outputTokens,
+              thoughtTokens,
+              cachedTokens,
+              totalTokens,
+              model: 'gemini-3.5-flash-lite',
+            }
+          : undefined,
       });
     } catch (err: any) {
       if (res.headersSent) return;

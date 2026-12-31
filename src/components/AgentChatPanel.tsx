@@ -20,6 +20,12 @@ import {
   type ScriptBucket,
 } from '../lib/aiMemory';
 
+import {
+  SHOW_TOKEN_USAGE_TRACKER,
+  formatTokenNum,
+  type TokenUsageMetrics,
+} from '../lib/tokenUsage';
+
 export interface AgentMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -28,6 +34,7 @@ export interface AgentMessage {
   beforeThumb?: string;
   afterThumb?: string;
   appliedSummary?: string;
+  tokenUsage?: TokenUsageMetrics;
   error?: boolean;
 }
 
@@ -441,6 +448,19 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
                     </div>
                   </div>
                 )}
+                {/* === [TOKEN TRACKER START] Comment out to hide per-message tokens === */}
+                {SHOW_TOKEN_USAGE_TRACKER && m.tokenUsage && (
+                  <div
+                    dir="ltr"
+                    className="mt-1.5 pt-1 border-t border-black/10 text-[10px] font-mono-tabular text-amber-800 flex items-center justify-between gap-2"
+                  >
+                    <span>Tokens: {formatTokenNum(m.tokenUsage.totalTokens)}</span>
+                    <span className="text-[#6b7280]">
+                      ↑{formatTokenNum(m.tokenUsage.inputTokens)} ↓{formatTokenNum(m.tokenUsage.outputTokens)}
+                    </span>
+                  </div>
+                )}
+                {/* === [TOKEN TRACKER END] === */}
               </div>
             </div>
           ))

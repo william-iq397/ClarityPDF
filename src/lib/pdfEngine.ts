@@ -2,6 +2,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { PDFDocument } from 'pdf-lib';
 import type { BoundingBoxNorm, FontCategory, PageState, TextBlock, TextStyle } from '../types/pdf';
+import type { TokenUsageMetrics } from './tokenUsage';
 import {
   containsArabic,
   detectDirection,
@@ -337,6 +338,7 @@ interface ServerAnalyzeResponse {
   isScannedOrPhoto: boolean;
   estimatedBlur: number;
   estimatedGrain: number;
+  tokenUsage?: TokenUsageMetrics;
   blocks: Array<{
     text: string;
     box_2d: [number, number, number, number];
@@ -378,6 +380,7 @@ export async function analyzePageWithAI(
   isScannedOrPhoto: boolean;
   estimatedBlur: number;
   estimatedGrain: number;
+  tokenUsage?: TokenUsageMetrics;
 }> {
   let targetCanvas = pageCanvas;
   const mode: 'full' | 'region' = cropNorm ? 'region' : 'full';
@@ -537,6 +540,7 @@ export async function analyzePageWithAI(
     isScannedOrPhoto: data.isScannedOrPhoto,
     estimatedBlur: data.estimatedBlur,
     estimatedGrain: data.estimatedGrain,
+    tokenUsage: data.tokenUsage,
   };
 }
 
