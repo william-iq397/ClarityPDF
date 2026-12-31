@@ -9,6 +9,7 @@ import {
   type TokenRequestKind,
   type TokenUsageEvent,
 } from '../lib/tokenUsage';
+import { SHOW_LOCAL_MODE } from '../lib/featureFlags';
 
 interface TokenUsageMonitorProps {
   events: TokenUsageEvent[];
@@ -119,7 +120,9 @@ export const TokenUsageMonitor: React.FC<TokenUsageMonitorProps> = ({ events, on
           <div className="max-h-60 overflow-y-auto divide-y divide-[#f3f4f6]">
             {events.length === 0 ? (
               <div className="px-3.5 py-5 text-center text-xs text-[#6b7280]">
-                لم تُرسل أي طلبات AI بعد. الوضع المحلي (بدون AI) يستهلك 0 توكن.
+                {SHOW_LOCAL_MODE
+                  ? 'لم تُرسل أي طلبات AI بعد. الوضع المحلي (بدون AI) يستهلك 0 توكن.'
+                  : 'لم تُرسل أي طلبات AI بعد.'}
               </div>
             ) : (
               [...events].reverse().map((ev, idx) => {

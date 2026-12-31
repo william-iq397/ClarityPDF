@@ -70,6 +70,8 @@ import {
   type TokenUsageMetrics,
 } from './lib/tokenUsage';
 // === [TOKEN TRACKER END] ===
+// === [LOCAL MODE FLAG] Set SHOW_LOCAL_MODE = false in src/lib/featureFlags.ts to hide local mode ===
+import { SHOW_LOCAL_MODE } from './lib/featureFlags';
 
 function clonePages(pages: PageState[]): PageState[] {
   return pages.map((p) => ({
@@ -173,6 +175,7 @@ export default function App() {
 
   // Dual-engine mode: 'ai' (Gemini cloud) vs 'local' (100% client-side libraries, $0 cost)
   const [engineMode, setEngineMode] = useState<EngineMode>(() => {
+    if (!SHOW_LOCAL_MODE) return 'ai';
     try {
       return localStorage.getItem('claritypdf_engine_mode_v1') === 'local' ? 'local' : 'ai';
     } catch {
@@ -247,6 +250,7 @@ export default function App() {
 
   const handleChangeEngineMode = useCallback(
     (mode: EngineMode) => {
+      if (!SHOW_LOCAL_MODE && mode === 'local') return;
       setEngineMode(mode);
       setLocalScanProgress(null);
       try {
@@ -1658,40 +1662,44 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          <div
-            role="group"
-            aria-label="وضع المحرك"
-            className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
-          >
-            <button
-              type="button"
-              onClick={() => handleChangeEngineMode('ai')}
-              title="الوضع الذكي بالذكاء الاصطناعي (AI)"
-              className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
-                engineMode === 'ai'
-                  ? 'bg-white text-[#111827] shadow-xs'
-                  : 'text-[#6b7280] hover:text-[#111827]'
-              }`}
+          {/* === [LOCAL MODE SWITCH START] Comment out this block or set SHOW_LOCAL_MODE = false to hide Local Mode === */}
+          {SHOW_LOCAL_MODE && (
+            <div
+              role="group"
+              aria-label="وضع المحرك"
+              className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
             >
-              <Sparkles className="w-3 h-3 text-[#2563eb]" />
-              <span className="md:hidden">AI</span>
-              <span className="hidden md:inline">ذكاء اصطناعي</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleChangeEngineMode('local')}
-              title="الوضع المحلي بالمكتبات فقط (بدون AI · تكلفة 0$)"
-              className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
-                engineMode === 'local'
-                  ? 'bg-white text-[#047857] shadow-xs'
-                  : 'text-[#6b7280] hover:text-[#111827]'
-              }`}
-            >
-              <Cpu className="w-3 h-3 text-[#059669]" />
-              <span className="md:hidden">محلي 0$</span>
-              <span className="hidden md:inline">بدون AI (0$)</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                onClick={() => handleChangeEngineMode('ai')}
+                title="الوضع الذكي بالذكاء الاصطناعي (AI)"
+                className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+                  engineMode === 'ai'
+                    ? 'bg-white text-[#111827] shadow-xs'
+                    : 'text-[#6b7280] hover:text-[#111827]'
+                }`}
+              >
+                <Sparkles className="w-3 h-3 text-[#2563eb]" />
+                <span className="md:hidden">AI</span>
+                <span className="hidden md:inline">ذكاء اصطناعي</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleChangeEngineMode('local')}
+                title="الوضع المحلي بالمكتبات فقط (بدون AI · تكلفة 0$)"
+                className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+                  engineMode === 'local'
+                    ? 'bg-white text-[#047857] shadow-xs'
+                    : 'text-[#6b7280] hover:text-[#111827]'
+                }`}
+              >
+                <Cpu className="w-3 h-3 text-[#059669]" />
+                <span className="md:hidden">محلي 0$</span>
+                <span className="hidden md:inline">بدون AI (0$)</span>
+              </button>
+            </div>
+          )}
+          {/* === [LOCAL MODE SWITCH END] === */}
 
           {/* === [TOKEN TRACKER START] Comment out this line to hide token usage UI === */}
           <TokenUsageMonitor events={tokenEvents} onClear={() => setTokenEvents([])} />

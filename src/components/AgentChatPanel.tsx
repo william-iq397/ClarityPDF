@@ -25,6 +25,7 @@ import {
   formatTokenNum,
   type TokenUsageMetrics,
 } from '../lib/tokenUsage';
+import { SHOW_LOCAL_MODE } from '../lib/featureFlags';
 
 export interface AgentMessage {
   id: string;
@@ -216,19 +217,23 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
           <span className="text-xs font-semibold text-[#111827] whitespace-nowrap truncate">
             {engineMode === 'local' ? 'المساعد المحلي' : 'المساعد الذكي'}
           </span>
-          <button
-            type="button"
-            onClick={() => onChangeEngineMode(engineMode === 'ai' ? 'local' : 'ai')}
-            title="التبديل بين الذكاء الاصطناعي والوضع المحلي المجاني (بدون AI)"
-            className={`h-6 px-1.5 rounded-md border text-[10px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
-              engineMode === 'local'
-                ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
-                : 'bg-[#eef2ff] border-[#c7d2fe] text-[#2563eb] hover:bg-[#e0e7ff]'
-            }`}
-          >
-            {engineMode === 'local' ? <Cpu className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
-            <span>{engineMode === 'local' ? '0$ محلي' : 'AI'}</span>
-          </button>
+          {/* === [LOCAL MODE SWITCH START] Comment out this block or set SHOW_LOCAL_MODE = false to hide Local Mode === */}
+          {SHOW_LOCAL_MODE && (
+            <button
+              type="button"
+              onClick={() => onChangeEngineMode(engineMode === 'ai' ? 'local' : 'ai')}
+              title="التبديل بين الذكاء الاصطناعي والوضع المحلي المجاني (بدون AI)"
+              className={`h-6 px-1.5 rounded-md border text-[10px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                engineMode === 'local'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                  : 'bg-[#eef2ff] border-[#c7d2fe] text-[#2563eb] hover:bg-[#e0e7ff]'
+              }`}
+            >
+              {engineMode === 'local' ? <Cpu className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
+              <span>{engineMode === 'local' ? '0$ محلي' : 'AI'}</span>
+            </button>
+          )}
+          {/* === [LOCAL MODE SWITCH END] === */}
           <button
             type="button"
             onClick={() => setShowMemory((v) => !v)}

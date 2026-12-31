@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { FileUp, FileText, AlertCircle, Sparkles, Cpu } from 'lucide-react';
 import type { EngineMode } from '../types/pdf';
 import { isSupportedDocumentFile } from '../lib/documentScanner';
+import { SHOW_LOCAL_MODE } from '../lib/featureFlags';
 
 interface UploadScreenProps {
   onSelectFile: (file: File) => void;
@@ -48,38 +49,42 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({
           ClarityPDF
         </span>
 
-        <div
-          role="group"
-          aria-label="وضع المحرك"
-          className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
-        >
-          <button
-            type="button"
-            onClick={() => onChangeEngineMode('ai')}
-            className={`h-7 sm:h-8 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
-              engineMode === 'ai'
-                ? 'bg-white text-[#111827] shadow-xs'
-                : 'text-[#6b7280] hover:text-[#111827]'
-            }`}
+        {/* === [LOCAL MODE SWITCH START] Comment out this block or set SHOW_LOCAL_MODE = false to hide Local Mode === */}
+        {SHOW_LOCAL_MODE && (
+          <div
+            role="group"
+            aria-label="وضع المحرك"
+            className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
           >
-            <Sparkles className="w-3 h-3 text-[#2563eb]" />
-            <span className="sm:hidden">AI</span>
-            <span className="hidden sm:inline">ذكاء اصطناعي (AI)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => onChangeEngineMode('local')}
-            className={`h-7 sm:h-8 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
-              engineMode === 'local'
-                ? 'bg-white text-[#047857] shadow-xs'
-                : 'text-[#6b7280] hover:text-[#111827]'
-            }`}
-          >
-            <Cpu className="w-3 h-3 text-[#059669]" />
-            <span className="sm:hidden">محلي 0$</span>
-            <span className="hidden sm:inline">بدون AI (مكتبات · 0$)</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              onClick={() => onChangeEngineMode('ai')}
+              className={`h-7 sm:h-8 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+                engineMode === 'ai'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#6b7280] hover:text-[#111827]'
+              }`}
+            >
+              <Sparkles className="w-3 h-3 text-[#2563eb]" />
+              <span className="sm:hidden">AI</span>
+              <span className="hidden sm:inline">ذكاء اصطناعي (AI)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeEngineMode('local')}
+              className={`h-7 sm:h-8 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+                engineMode === 'local'
+                  ? 'bg-white text-[#047857] shadow-xs'
+                  : 'text-[#6b7280] hover:text-[#111827]'
+              }`}
+            >
+              <Cpu className="w-3 h-3 text-[#059669]" />
+              <span className="sm:hidden">محلي 0$</span>
+              <span className="hidden sm:inline">بدون AI (مكتبات · 0$)</span>
+            </button>
+          </div>
+        )}
+        {/* === [LOCAL MODE SWITCH END] === */}
 
         <span className="hidden md:inline text-xs text-[#6b7280] truncate">
           محرر النصوص وتنسيق ملفات PDF
