@@ -4,13 +4,25 @@ import {
   containsArabicLetters,
   detectDirection,
   ensureFontLoaded,
-  matchFontByCategory,
 } from './fonts';
 import {
   autoCalibrateStyleToOriginal,
   sampleBlockPixels,
   snapBoxToInk,
 } from './imageForensics';
+import {
+  buildWholePaperContext,
+  detectEnclosingContainerNorm,
+  harmonizeBlocksWithWholePaper,
+  inferAlignmentFromGeometry,
+  resolveFontWithWholePaper,
+} from './wholePaperContext';
+import {
+  doesPaperPreferArabicIndicDigits,
+  isWesternDigitString,
+  looksLikeCorruptedNumericOcr,
+  recognizeNumericCanvas,
+} from './arabicIndicDigitRecognizer';
 
 function makeLocalId(): string {
   return `loc_${Math.random().toString(36).slice(2, 10)}`;
@@ -69,9 +81,29 @@ export function splitLineWordsIntoSegments(words: WordToken[]): Array<{
   const clusters: WordToken[][] = [[geomSorted[0]]];
   for (let i = 1; i < geomSorted.length; i++) {
     const prevCluster = clusters[clusters.length - 1];
+    const prevLast = prevCluster[prevCluster.length - 1];
     const prevRight = Math.max(...prevCluster.map((w) => w.x1));
     const curr = geomSorted[i];
-    if (curr.x0 - prevRight > gapThresh) {
+    const gap = curr.x0 - prevRight;
+
+    // Only split across ":" when there is an explicit wide column/form gap (never split normal spaced "التاريخ : ٢٠٢٦/١٢/١")
+    const prevIsNumericOnly =
+      /^[\d\u0660-\u0669/.\-,]+$/.test(prevLast.text) && prevLast.text.length >= 2;
+    const currStartsWithColonOrLabel =
+      curr.text.startsWith(':') ||
+      curr.text.startsWith('：') ||
+      containsArabicLetters(curr.text);
+    const prevEndsWithColon =
+      prevLast.text.endsWith(':') || prevLast.text.endsWith('：');
+    const currIsNumericOnly =
+      /^[\d\u0660-\u0669/.\-,]+$/.test(curr.text) && curr.text.length >= 2;
+
+    const colonBoundarySplit =
+      gap >= Math.max(18, avgH * 0.95) &&
+      ((prevIsNumericOnly && currStartsWithColonOrLabel) ||
+        (prevEndsWithColon && currIsNumericOnly));
+
+    if (gap > gapThresh || colonBoundarySplit) {
       clusters.push([curr]);
     } else {
       prevCluster.push(curr);
@@ -113,12 +145,41 @@ export function splitLineWordsIntoSegments(words: WordToken[]): Array<{
 
   return mergedClusters.map((cluster) => {
     const joinedText = cluster.map((w) => w.text).join(' ').replace(/\s+/g, ' ').trim();
-    // If cluster is predominantly Arabic RTL, Tesseract's logical word order within line was RTL,
-    // so sort RTL clusters right-to-left when joining words so Arabic reading order stays exact.
-    const hasAr = containsArabicLetters(joinedText);
-    const orderedWords = hasAr
-      ? [...cluster].sort((a, b) => b.x1 - a.x1)
-      : [...cluster].sort((a, b) => a.x0 - b.x0);
+    // Use first-strong-letter direction for cluster base order
+    const clusterHasAr = containsArabicLetters(joinedText);
+    const geomLR = [...cluster].sort((a, b) => a.x0 - b.x0);
+    const geomRL = [...cluster].sort((a, b) => b.x1 - a.x1);
+    const firstStrong = geomRL.find(
+      (w) => containsArabicLetters(w.text) || /[A-Za-z]/.test(w.text),
+    );
+    const isRtlCluster = firstStrong ? containsArabicLetters(firstStrong.text) : clusterHasAr;
+
+    let orderedWords: WordToken[];
+    if (!isRtlCluster) {
+      orderedWords = geomLR;
+    } else {
+      // Group contiguous LTR tokens (English phrases + Western numbers) inside an RTL cluster
+      // so "اسم الشركة : ABC Trading 2025" stays in exact logical order instead of reversing to "2025 Trading ABC"!
+      const isLtrToken = (t: string): boolean => {
+        if (containsArabicLetters(t)) return false;
+        return /[A-Za-z0-9]/.test(t);
+      };
+      const runs: Array<{ isLtr: boolean; tokens: WordToken[] }> = [];
+      for (const tok of geomLR) {
+        const ltr = isLtrToken(tok.text);
+        const last = runs[runs.length - 1];
+        if (ltr && last && last.isLtr) {
+          last.tokens.push(tok);
+        } else {
+          runs.push({ isLtr: ltr, tokens: [tok] });
+        }
+      }
+      // Emit runs from right-to-left, keeping multi-word LTR runs left-to-right internally
+      orderedWords = [];
+      for (let r = runs.length - 1; r >= 0; r--) {
+        orderedWords.push(...runs[r].tokens);
+      }
+    }
 
     const text = orderedWords.map((w) => w.text).join(' ').replace(/\s+/g, ' ').trim();
     const x0 = Math.min(...cluster.map((w) => w.x0));
@@ -140,6 +201,177 @@ export function splitLineWordsIntoSegments(words: WordToken[]): Array<{
 
 export function stripBidiControlChars(text: string): string {
   return text.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Refines contiguous non-Arabic word runs inside a mixed Arabic+numeric line (e.g. "التاريخ : ٢٠٢٦/١٢/١")
+ * by cropping the exact word-run box on the original canvas and running non-cursive Arabic-Indic digit recognition.
+ */
+function refineMixedLineWordsWithNumeric(
+  words: WordToken[],
+  sourceCanvas: HTMLCanvasElement,
+  prepPadPx: number,
+  prepScaleX: number,
+  prepScaleY: number,
+  preferArabicIndic: boolean,
+): WordToken[] {
+  const cleanWords = words
+    .map((w) => ({ ...w, text: stripBidiControlChars(w.text) }))
+    .filter((w) => w.text.length > 0 && w.x1 > w.x0 && w.y1 > w.y0)
+    .sort((a, b) => a.x0 - b.x0);
+
+  if (cleanWords.length === 0) return [];
+  const lineHasArabic = cleanWords.some((w) => containsArabicLetters(w.text));
+  const lineHasLatinWord = cleanWords.some((w) => /^[A-Za-z]{2,}$/.test(w.text) && w.conf >= 80);
+  if (!lineHasArabic && cleanWords.length <= 1) return cleanWords;
+
+  // Locate colon index on an Arabic label line (e.g. "رقم التسجيل : ٣١١٠٧٤٧٧٦١" or "التاريخ : ننمفص")
+  // Note: cleanWords is sorted left->right, so tokens LEFT of ':' are field values!
+  const colonIdx = lineHasArabic
+    ? cleanWords.findIndex((w) => w.text === ':' || w.text === '：')
+    : -1;
+
+  const isCandidateForNumericRefinement = (w: WordToken, idx: number): boolean => {
+    const t = w.text.trim();
+    if (!t || /^[:：]+$/.test(t)) return false;
+
+    // Classic Tesseract bug: reading Arabic-Indic digits as low-confidence Arabic gibberish ("ننمفص", "افد عرلص")
+    // Check non-cursive connected components when an Arabic token is low-conf OR sits in the value slot left of ':'
+    if (containsArabicLetters(t)) {
+      if (colonIdx > 0 && idx < colonIdx && w.conf < 84) return true;
+      if (w.conf < 68 && !/^[\u0621-\u064A]{2,}$/.test(t)) return true;
+      return false;
+    }
+
+    if (looksLikeCorruptedNumericOcr(t)) return true;
+    // Any numeric/slash/date token on an Arabic line OR low-confidence numeric token anywhere
+    if (/[\d\u0660-\u0669/]/.test(t) && (w.conf < 90 || /[\u0660-\u0669]/.test(t) || lineHasArabic)) {
+      return true;
+    }
+    // Stray symbols or Latin hallucinations on an Arabic line
+    if (lineHasArabic && /[A-Za-z"'`©®™«»|!\\~^]/.test(t) && (w.conf < 88 || (colonIdx > 0 && idx < colonIdx))) {
+      return true;
+    }
+    return false;
+  };
+
+  const out: WordToken[] = [];
+  let i = 0;
+  while (i < cleanWords.length) {
+    if (!isCandidateForNumericRefinement(cleanWords[i], i)) {
+      out.push(cleanWords[i]);
+      i++;
+      continue;
+    }
+
+    let j = i;
+    while (j + 1 < cleanWords.length && isCandidateForNumericRefinement(cleanWords[j + 1], j + 1)) {
+      // Do not merge across huge column gaps
+      const gap = cleanWords[j + 1].x0 - cleanWords[j].x1;
+      const h = Math.max(8, cleanWords[j].y1 - cleanWords[j].y0);
+      if (gap > Math.max(24, h * 1.4)) break;
+      j++;
+    }
+
+    const run = cleanWords.slice(i, j + 1);
+    const joinedRun = run.map((w) => w.text).join(' ').trim();
+    const avgConf = run.reduce((s, w) => s + w.conf, 0) / run.length;
+    const isCorrupted = looksLikeCorruptedNumericOcr(joinedRun);
+    const hasArHallucinationCandidate = run.some((w) => containsArabicLetters(w.text));
+
+    // Keep genuinely high-confidence real English labels/names (e.g. "No", "ID", "ABC Trading")
+    const isCleanRealEnglishWord =
+      /^[A-Za-z]{2,}(?:\s+[A-Za-z]{2,})*$/.test(joinedRun) &&
+      avgConf >= 82 &&
+      !isCorrupted;
+    // On English-only lines, keep genuinely high-confidence Western IDs/dates untouched
+    const isCleanWesternOnEnglishLine =
+      !lineHasArabic &&
+      lineHasLatinWord &&
+      isWesternDigitString(joinedRun) &&
+      avgConf >= 80 &&
+      !isCorrupted;
+
+    if (isCleanRealEnglishWord || isCleanWesternOnEnglishLine) {
+      out.push(...run);
+      i = j + 1;
+      continue;
+    }
+
+    const runX0 = Math.min(...run.map((w) => w.x0));
+    const runY0 = Math.min(...run.map((w) => w.y0));
+    const runX1 = Math.max(...run.map((w) => w.x1));
+    const runY1 = Math.max(...run.map((w) => w.y1));
+
+    // Clamp padding tightly between neighbors so we never capture neighboring ':' or Arabic letters
+    const leftPrepLimit =
+      i > 0 ? Math.ceil((cleanWords[i - 1].x1 + runX0) / 2) : Math.floor(runX0 - 4);
+    const rightPrepLimit =
+      j + 1 < cleanWords.length
+        ? Math.floor((runX1 + cleanWords[j + 1].x0) / 2)
+        : Math.ceil(runX1 + 4);
+
+    const sx = Math.max(0, Math.floor((leftPrepLimit - prepPadPx) / Math.max(0.1, prepScaleX)));
+    const ex = Math.min(
+      sourceCanvas.width,
+      Math.ceil((rightPrepLimit - prepPadPx) / Math.max(0.1, prepScaleX)),
+    );
+    const sy = Math.max(
+      0,
+      Math.floor((runY0 - prepPadPx) / Math.max(0.1, prepScaleY)) - 3,
+    );
+    const ey = Math.min(
+      sourceCanvas.height,
+      Math.ceil((runY1 - prepPadPx) / Math.max(0.1, prepScaleY)) + 3,
+    );
+    const sw = ex - sx;
+    const sh = ey - sy;
+
+    if (sw >= 8 && sh >= 8) {
+      const sub = document.createElement('canvas');
+      sub.width = sw;
+      sub.height = sh;
+      sub.getContext('2d')!.drawImage(sourceCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      // Soft bias: Arabic lines softly prefer Arabic-Indic, English lines softly prefer Western —
+      // dual-script 'auto' mode still compares actual visual shape evidence head-to-head!
+      const lineBias = lineHasArabic ? true : lineHasLatinWord ? false : preferArabicIndic;
+      const numRes = recognizeNumericCanvas(sub, lineBias, 'auto');
+
+      if (
+        numRes.isNonCursiveNumeric &&
+        numRes.componentCount >= 2 &&
+        numRes.text.length >= 2
+      ) {
+        const tessIsCleanWestern =
+          isWesternDigitString(joinedRun) && avgConf >= 84 && !isCorrupted;
+        const shouldReplace =
+          isCorrupted ||
+          hasArHallucinationCandidate ||
+          (lineHasArabic && /[A-Za-z"'`©®™«»|!\\~^]/.test(joinedRun) && avgConf < 88) ||
+          (numRes.usedArabicIndic && !tessIsCleanWestern && (avgConf < 86 || numRes.scriptMargin >= 0.04)) ||
+          (avgConf < 78 && numRes.confidence >= 0.68);
+
+        if (shouldReplace) {
+          out.push({
+            text: numRes.text,
+            x0: runX0,
+            y0: runY0,
+            x1: runX1,
+            y1: runY1,
+            conf: Math.round(numRes.confidence * 100),
+          });
+          i = j + 1;
+          continue;
+        }
+      }
+    }
+
+    out.push(...run);
+    i = j + 1;
+  }
+
+  return out;
 }
 
 /**
@@ -265,6 +497,7 @@ function prepareCanvasForLocalOcr(
 }
 
 let cachedWorkerPromise: Promise<any> | null = null;
+let cachedArabicWorkerPromise: Promise<any> | null = null;
 let lastProgressCb: ((pct: number) => void) | null = null;
 
 async function getTesseractWorker(onProgress?: (pct: number) => void) {
@@ -281,7 +514,7 @@ async function getTesseractWorker(onProgress?: (pct: number) => void) {
       let worker: any;
       try {
         worker = await Tesseract.createWorker(['ara', 'eng'], Tesseract.OEM.LSTM_ONLY, {
-          langPath: 'https://tessdata.projectnaptha.com/4.0.0_best',
+          langPath: 'https://tessdata.projectnaptha.com/4.0.0',
           logger,
         });
       } catch {
@@ -303,6 +536,31 @@ async function getTesseractWorker(onProgress?: (pct: number) => void) {
   return cachedWorkerPromise;
 }
 
+async function getArabicOnlyTesseractWorker() {
+  if (!cachedArabicWorkerPromise) {
+    cachedArabicWorkerPromise = (async () => {
+      const Tesseract = await import('tesseract.js');
+      let worker: any;
+      try {
+        worker = await Tesseract.createWorker('ara', Tesseract.OEM.LSTM_ONLY, {
+          langPath: 'https://tessdata.projectnaptha.com/4.0.0',
+        });
+      } catch {
+        worker = await Tesseract.createWorker('ara', Tesseract.OEM.LSTM_ONLY, {});
+      }
+      await worker.setParameters({
+        preserve_interword_spaces: '1',
+        user_defined_dpi: '300',
+      });
+      return worker;
+    })().catch((err) => {
+      cachedArabicWorkerPromise = null;
+      throw err;
+    });
+  }
+  return cachedArabicWorkerPromise;
+}
+
 /**
  * 100% Free, Zero-AI local visual OCR powered by Tesseract.js (WebAssembly) + ClarityPDF pixel forensics.
  */
@@ -313,6 +571,7 @@ export async function analyzePageLocally(
   cropNorm?: BoundingBoxNorm,
   signal?: AbortSignal,
   onProgress?: (pct: number) => void,
+  existingBlocks?: TextBlock[],
 ): Promise<{
   blocks: TextBlock[];
   isScannedOrPhoto: boolean;
@@ -336,20 +595,25 @@ export async function analyzePageLocally(
     targetCanvas = cropCanvas;
   }
 
-  // Keep natural 1.0x scale when text height is already in Tesseract's 28-55px sweet spot
+  // Upscale small region crops cleanly into Tesseract LSTM's 60-72px sweet spot
   const naturalScale = cropNorm
-    ? targetCanvas.height < 24
-      ? Math.min(1.6, 32 / Math.max(8, targetCanvas.height))
+    ? targetCanvas.height < 60
+      ? Math.min(3.0, 68 / Math.max(8, targetCanvas.height))
       : 1.0
     : Math.max(pageCanvas.width, pageCanvas.height) < 1200
-      ? Math.min(1.3, 1400 / Math.max(1, pageCanvas.width, pageCanvas.height))
+      ? Math.min(1.4, 1500 / Math.max(1, pageCanvas.width, pageCanvas.height))
       : 1.0;
+
+  const preferArabicIndic = doesPaperPreferArabicIndicDigits(existingBlocks);
+  const directNumericCandidate = cropNorm
+    ? recognizeNumericCanvas(targetCanvas, preferArabicIndic, 'auto')
+    : null;
 
   const prep = prepareCanvasForLocalOcr(
     targetCanvas,
     naturalScale,
     2400,
-    cropNorm ? 16 : 8,
+    cropNorm ? 20 : 8,
   );
 
   onProgress?.(5);
@@ -366,6 +630,11 @@ export async function analyzePageLocally(
           cachedWorkerPromise = null;
           if (p) {
             void p.then((w) => w.terminate().catch(() => {}));
+          }
+          const ap = cachedArabicWorkerPromise;
+          cachedArabicWorkerPromise = null;
+          if (ap) {
+            void ap.then((w) => w.terminate().catch(() => {}));
           }
           reject(new DOMException('Aborted', 'AbortError'));
         };
@@ -405,12 +674,15 @@ export async function analyzePageLocally(
     throw new DOMException('Aborted', 'AbortError');
   }
 
-  // If a single-line region crop got weak confidence or empty text, retry with SINGLE_BLOCK on 1.15x
+  // If a single-line region crop got weak confidence, empty text, or numeric-Latin corruption,
+  // retry with alternate PSM AND try Arabic-only ('ara') worker so English bias cannot corrupt Arabic text.
+  const firstText = stripBidiControlChars(String(result?.data?.text || ''));
+  const firstConf = Number(result?.data?.confidence || 0);
   if (
     cropNorm &&
-    (!String(result?.data?.text || '').trim() || Number(result?.data?.confidence || 0) < 72)
+    (!firstText || firstConf < 76 || looksLikeCorruptedNumericOcr(firstText))
   ) {
-    const altPrep = prepareCanvasForLocalOcr(targetCanvas, 1.15, 2400, 16);
+    const altPrep = prepareCanvasForLocalOcr(targetCanvas, Math.max(naturalScale, 1.35), 2400, 20);
     await worker.setParameters({
       tessedit_pageseg_mode: isLikelySingleLineCrop ? Tesseract.PSM.SINGLE_BLOCK : Tesseract.PSM.SINGLE_LINE,
       preserve_interword_spaces: '1',
@@ -421,17 +693,52 @@ export async function analyzePageLocally(
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
-    const altText = String(altResult?.data?.text || '').trim();
-    const curText = String(result?.data?.text || '').trim();
+    const altText = stripBidiControlChars(String(altResult?.data?.text || ''));
+    const altConf = Number(altResult?.data?.confidence || 0);
     if (
       altText &&
-      (!curText || Number(altResult?.data?.confidence || 0) > Number(result?.data?.confidence || 0) + 3)
+      (!firstText ||
+        (looksLikeCorruptedNumericOcr(firstText) && !looksLikeCorruptedNumericOcr(altText)) ||
+        altConf > firstConf + 3)
     ) {
       result = altResult;
       prep.canvas = altPrep.canvas;
       prep.scaleX = altPrep.scaleX;
       prep.scaleY = altPrep.scaleY;
       prep.padPx = altPrep.padPx;
+    }
+
+    // Arabic-only ('ara') fallback ONLY when mixed 'ara+eng' genuinely corrupted digits/Arabic with stray Latin noise
+    // (never overwrite legitimate multi-letter English words like "ABC Trading" or "No" or "INV")
+    const curTextNow = stripBidiControlChars(String(result?.data?.text || ''));
+    const curConfNow = Number(result?.data?.confidence || 0);
+    const hasLegitEnglishWord = /\b[A-Za-z]{2,}\b/.test(curTextNow) && !looksLikeCorruptedNumericOcr(curTextNow);
+    const hasLatinCorruption =
+      /[A-Za-z]/.test(curTextNow) &&
+      !hasLegitEnglishWord &&
+      (looksLikeCorruptedNumericOcr(curTextNow) || containsArabic(curTextNow));
+    if (!hasLegitEnglishWord && (curConfNow < 76 || hasLatinCorruption)) {
+      try {
+        const araWorker = await getArabicOnlyTesseractWorker();
+        await araWorker.setParameters({
+          tessedit_pageseg_mode: isLikelySingleLineCrop ? Tesseract.PSM.SINGLE_LINE : Tesseract.PSM.SINGLE_BLOCK,
+          preserve_interword_spaces: '1',
+          user_defined_dpi: '300',
+        });
+        const araPromise = araWorker.recognize(prep.canvas, {}, { blocks: true, text: true });
+        const araResult = abortPromise ? await Promise.race([araPromise, abortPromise]) : await araPromise;
+        const araText = stripBidiControlChars(String(araResult?.data?.text || ''));
+        const araConf = Number(araResult?.data?.confidence || 0);
+        if (
+          araText &&
+          !looksLikeCorruptedNumericOcr(araText) &&
+          (hasLatinCorruption || looksLikeCorruptedNumericOcr(curTextNow) || araConf > curConfNow + 4)
+        ) {
+          result = araResult;
+        }
+      } catch {
+        // Keep primary Tesseract result if Arabic-only fallback fails to load
+      }
     }
   }
 
@@ -450,7 +757,7 @@ export async function analyzePageLocally(
     for (const para of paragraphs) {
       const lines = Array.isArray(para?.lines) ? para.lines : [];
       for (const line of lines) {
-        const words: WordToken[] = Array.isArray(line?.words)
+        const rawWords: WordToken[] = Array.isArray(line?.words)
           ? line.words.map((w: any) => ({
               text: String(w?.text || ''),
               x0: Number(w?.bbox?.x0 || 0),
@@ -460,6 +767,15 @@ export async function analyzePageLocally(
               conf: Number(w?.confidence || 0),
             }))
           : [];
+
+        const words = refineMixedLineWordsWithNumeric(
+          rawWords,
+          targetCanvas,
+          prep.padPx,
+          prep.scaleX,
+          prep.scaleY,
+          preferArabicIndic,
+        );
 
         const segments = splitLineWordsIntoSegments(words);
         const lineTextFallback = String(line?.text || '').trim();
@@ -526,17 +842,63 @@ export async function analyzePageLocally(
     }
   }
 
-  // Pass 2: Safe single-line refinement ONLY for full-page weak/tiny lines (never overwrite clean region reads)
-  const refineIndices = cropNorm
-    ? []
-    : rawSegments
-        .map((seg, idx) => ({ seg, idx }))
-        .filter(
-          ({ seg }) =>
-            seg.box.h * pageCanvas.height < 42 &&
-            (seg.confidence < 0.78 || /[\d٠-٩/]/.test(seg.text)),
-        )
-        .slice(0, 14);
+  // Region-crop Arabic-Indic Numeric/Date Override:
+  // If Tesseract's output on a cropped region is corrupted (e.g. "7i1/17/1i" or "٠١/١") or empty/low-conf
+  // while our non-cursive connected-component digit/date recognizer confidently extracted the sequence:
+  if (
+    cropNorm &&
+    directNumericCandidate?.isNonCursiveNumeric &&
+    directNumericCandidate.componentCount >= 2 &&
+    directNumericCandidate.text.length >= 2
+  ) {
+    const combinedTessText = rawSegments.map((s) => s.text).join(' ').trim();
+    const avgTessConf =
+      rawSegments.length > 0
+        ? rawSegments.reduce((s, r) => s + r.confidence, 0) / rawSegments.length
+        : 0;
+    const tessHasCleanLatinWord = /[A-Za-z]{2,}/.test(combinedTessText) && avgTessConf >= 0.78 && !looksLikeCorruptedNumericOcr(combinedTessText);
+    const tessHasCleanArabicWord = containsArabicLetters(combinedTessText) && avgTessConf >= 0.74 && !/[0-9\u0660-\u0669/]/.test(combinedTessText);
+    const tessIsCleanWesternDigits =
+      isWesternDigitString(combinedTessText) &&
+      !looksLikeCorruptedNumericOcr(combinedTessText) &&
+      avgTessConf >= 0.8 &&
+      combinedTessText.length >= directNumericCandidate.componentCount - 1 &&
+      !directNumericCandidate.usedArabicIndic;
+
+    if (
+      !tessHasCleanLatinWord &&
+      !tessHasCleanArabicWord &&
+      !tessIsCleanWesternDigits &&
+      (rawSegments.length === 0 ||
+        looksLikeCorruptedNumericOcr(combinedTessText) ||
+        (directNumericCandidate.usedArabicIndic && avgTessConf < 0.86) ||
+        avgTessConf < 0.8 ||
+        combinedTessText.length < directNumericCandidate.componentCount - 1)
+    ) {
+      rawSegments.length = 0;
+      rawSegments.push({
+        text: directNumericCandidate.text,
+        box: snapBoxToInk(pageCanvas, cropNorm),
+        confidence: directNumericCandidate.confidence,
+        angleDeg: 0,
+      });
+    }
+  }
+
+  // Pass 2: Refine numeric/date segments (avoiding Arabic-Indic LSTM confusion) & tiny full-page lines
+  const refineIndices = rawSegments
+    .map((seg, idx) => ({ seg, idx }))
+    .filter(({ seg }) => {
+      if (looksLikeCorruptedNumericOcr(seg.text)) return true;
+      if (!cropNorm && seg.box.h * pageCanvas.height < 44 && (seg.confidence < 0.82 || /[\d\u0660-\u0669/]/.test(seg.text))) {
+        return true;
+      }
+      if (/[\d\u0660-\u0669/]/.test(seg.text) && !containsArabicLetters(seg.text) && seg.confidence < 0.88) {
+        return true;
+      }
+      return false;
+    })
+    .slice(0, 18);
 
   if (refineIndices.length > 0 && !signal?.aborted) {
     await worker.setParameters({
@@ -547,8 +909,8 @@ export async function analyzePageLocally(
 
     for (const { seg } of refineIndices) {
       if (signal?.aborted) break;
-      const padX = Math.max(6, Math.round(seg.box.h * pageCanvas.height * 0.3));
-      const padY = Math.max(4, Math.round(seg.box.h * pageCanvas.height * 0.2));
+      const padX = Math.max(5, Math.round(seg.box.h * pageCanvas.height * 0.25));
+      const padY = Math.max(4, Math.round(seg.box.h * pageCanvas.height * 0.18));
       const sx = Math.max(0, Math.floor(seg.box.x * pageCanvas.width) - padX);
       const sy = Math.max(0, Math.floor(seg.box.y * pageCanvas.height) - padY);
       const sw = Math.max(10, Math.min(pageCanvas.width - sx, Math.ceil(seg.box.w * pageCanvas.width) + padX * 2));
@@ -559,18 +921,40 @@ export async function analyzePageLocally(
       sub.height = sh;
       sub.getContext('2d')!.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
 
-      const lineScale = sh < 24 ? Math.min(1.5, 32 / Math.max(8, sh)) : 1.0;
-      const subPrep = prepareCanvasForLocalOcr(sub, lineScale, 1400, 16);
-      try {
-        const refRes = await worker.recognize(subPrep.canvas, {}, { text: true });
-        const refinedText = stripBidiControlChars(String(refRes?.data?.text || ''));
-        const refinedConf = Number(refRes?.data?.confidence || 0) / 100;
-        if (refinedText && refinedConf >= seg.confidence + 0.06) {
-          seg.text = refinedText;
-          seg.confidence = refinedConf;
+      // Try dual-script non-cursive numeric recognizer first on digit/date segments
+      const segNumeric = recognizeNumericCanvas(sub, preferArabicIndic, 'auto');
+      if (
+        segNumeric.isNonCursiveNumeric &&
+        segNumeric.componentCount >= 2 &&
+        (looksLikeCorruptedNumericOcr(seg.text) ||
+          (!containsArabicLetters(seg.text) &&
+            !/[A-Za-z]{2,}/.test(seg.text) &&
+            !(isWesternDigitString(seg.text) && !segNumeric.usedArabicIndic && seg.confidence >= 0.8) &&
+            seg.confidence < 0.85) ||
+          (segNumeric.usedArabicIndic &&
+            /[\u0660-\u0669]/.test(seg.text) &&
+            segNumeric.text !== seg.text &&
+            seg.confidence < 0.84))
+      ) {
+        seg.text = segNumeric.text;
+        seg.confidence = Math.max(seg.confidence, segNumeric.confidence);
+        continue;
+      }
+
+      if (!cropNorm) {
+        const lineScale = sh < 34 ? Math.min(1.8, 40 / Math.max(8, sh)) : 1.0;
+        const subPrep = prepareCanvasForLocalOcr(sub, lineScale, 1400, 18);
+        try {
+          const refRes = await worker.recognize(subPrep.canvas, {}, { text: true });
+          const refinedText = stripBidiControlChars(String(refRes?.data?.text || ''));
+          const refinedConf = Number(refRes?.data?.confidence || 0) / 100;
+          if (refinedText && refinedConf >= seg.confidence + 0.06) {
+            seg.text = refinedText;
+            seg.confidence = refinedConf;
+          }
+        } catch {
+          // Keep Pass-1 segment text cleanly on single-line failure
         }
-      } catch {
-        // Keep Pass-1 segment text cleanly on single-line failure
       }
     }
   }
@@ -585,11 +969,13 @@ export async function analyzePageLocally(
     ensureFontLoaded('dm-sans', 400),
   ]);
 
+  const wholePaperCtx = buildWholePaperContext(pageCanvas, existingBlocks ?? [], heightPt);
+
   let scanVotes = 0;
   let blurSum = 0;
   let grainSum = 0;
 
-  const blocks: TextBlock[] = rawSegments.map((seg) => {
+  const rawBlocks: TextBlock[] = rawSegments.map((seg) => {
     const box = snapBoxToInk(pageCanvas, seg.box);
     const sampled = sampleBlockPixels(pageCanvas, box);
     const isPhoto = sampled.isPhotoOrScan;
@@ -597,8 +983,8 @@ export async function analyzePageLocally(
     blurSum += sampled.estimatedBlurPx;
     grainSum += sampled.grainStdDev;
 
-    const category = inferFontCategory(seg.text, isPhoto);
-    const matched = matchFontByCategory(category, seg.text);
+    const candidateCategory = inferFontCategory(seg.text, isPhoto);
+    const matched = resolveFontWithWholePaper(seg.text, candidateCategory, isPhoto, wholePaperCtx);
     const dir = detectDirection(seg.text);
 
     const angleDeg =
@@ -622,7 +1008,19 @@ export async function analyzePageLocally(
     );
 
     const fallbackPt = estimateFontSizePt(box.h, heightPt, seg.text, 1);
-    const fontSizePt = Math.min(calibrated.fontSizePt, Math.max(fallbackPt * 1.15, calibrated.fontSizePt));
+    const fontSizePt = Math.max(5.5, calibrated.fontSizePt || fallbackPt);
+
+    const container = detectEnclosingContainerNorm(pageCanvas, box, wholePaperCtx.profile);
+    const inferredAlign = inferAlignmentFromGeometry({
+      box,
+      direction: dir,
+      containerLeftNorm: container.leftNorm,
+      containerRightNorm: container.rightNorm,
+      otherBoxes: [
+        ...(existingBlocks ?? []).map((b) => b.box),
+        ...rawSegments.filter((r) => r !== seg).map((r) => r.box),
+      ],
+    });
 
     const opticalBlur = isPhoto
       ? Math.max(sampled.estimatedBlurPx, 0.14)
@@ -642,7 +1040,7 @@ export async function analyzePageLocally(
       fontWeight: calibrated.fontWeight,
       italic: false,
       color: sampled.inkHex,
-      align: dir === 'rtl' ? 'right' : 'left',
+      align: inferredAlign,
       direction: dir,
       letterSpacingPt: calibrated.letterSpacingPt,
       lineHeight: 1.18,
@@ -671,6 +1069,11 @@ export async function analyzePageLocally(
       hasUnderline: sampled.hasBottomRule,
       fitMode: 'auto',
     };
+  });
+
+  const blocks = harmonizeBlocksWithWholePaper(rawBlocks, pageCanvas, heightPt, {
+    existingBlocks,
+    preserveExplicitAlign: false,
   });
 
   const count = Math.max(1, blocks.length);

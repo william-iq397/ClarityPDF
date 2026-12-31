@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import express from 'express';
 import path from 'path';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import agentEditHandler from './api/agent-edit.ts';
@@ -138,6 +139,77 @@ async function startServer() {
     res.json({ status: 'ok' });
   });
 
+  app.get('/api/license/public-key', (_req, res) => {
+    const publicKeySpkiBase64 = (process.env.LICENSE_PUBLIC_KEY || '').trim();
+    const serverSigningEnabled = Boolean((process.env.LICENSE_PRIVATE_KEY || '').trim());
+    res.json({
+      configured: Boolean(publicKeySpkiBase64),
+      serverSigningEnabled,
+      publicKeySpkiBase64,
+    });
+  });
+
+  app.post('/api/admin/license/sign', (req, res) => {
+    const privateKeyBase64 = (process.env.LICENSE_PRIVATE_KEY || '').trim();
+    if (!privateKeyBase64) {
+      res.status(501).json({
+        error: 'لم يتم ضبط LICENSE_PRIVATE_KEY على الخادم. يمكنك إنشاء أو استيراد زوج مفاتيح مباشرة داخل صفحة /admin.',
+      });
+      return;
+    }
+
+    const body = req.body ?? {};
+    const licensee = typeof body.licensee === 'string' ? body.licensee.trim() : '';
+    if (!licensee || licensee.length > 160) {
+      res.status(400).json({ error: 'يرجى إدخال اسم الشركة أو العميل بشكل صحيح.' });
+      return;
+    }
+
+    const licenseId =
+      typeof body.licenseId === 'string' && body.licenseId.trim()
+        ? body.licenseId.trim().slice(0, 64)
+        : `CLP-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+
+    const payload = {
+      app: 'ClarityPDF',
+      version: 1,
+      licenseId,
+      licensee,
+      contact: typeof body.contact === 'string' ? body.contact.trim().slice(0, 160) : '',
+      seatLabel: typeof body.seatLabel === 'string' ? body.seatLabel.trim().slice(0, 120) : '',
+      notes: typeof body.notes === 'string' ? body.notes.trim().slice(0, 500) : '',
+      issuedAt: new Date().toISOString(),
+      expires: null,
+      type: 'perpetual',
+    };
+
+    try {
+      const pkcs8Der = Buffer.from(privateKeyBase64, 'base64');
+      const privateKey = crypto.createPrivateKey({ key: pkcs8Der, format: 'der', type: 'pkcs8' });
+      const canonical = JSON.stringify({
+        app: payload.app,
+        version: payload.version,
+        licenseId: payload.licenseId,
+        licensee: payload.licensee,
+        contact: payload.contact,
+        seatLabel: payload.seatLabel,
+        notes: payload.notes,
+        issuedAt: payload.issuedAt,
+        expires: null,
+        type: 'perpetual',
+      });
+      const signature = crypto.sign(null, Buffer.from(canonical, 'utf8'), privateKey).toString('base64');
+      res.json({
+        format: 'claritypdf-license-v1',
+        algorithm: 'Ed25519',
+        payload,
+        signature,
+      });
+    } catch {
+      res.status(500).json({ error: 'تعذر التوقيع باستخدام مفتاح الخادم. تأكد من صحة LICENSE_PRIVATE_KEY.' });
+    }
+  });
+
   app.post('/api/analyze-page', async (req, res) => {
     try {
       if (!process.env.GEMINI_API_KEY) {
@@ -148,7 +220,13 @@ async function startServer() {
         return;
       }
 
-      const { imageBase64, mimeType, mode = 'full' } = req.body ?? {};
+      const {
+        imageBase64,
+        fullPageImageBase64,
+        wholePaperSummary,
+        mimeType,
+        mode = 'full',
+      } = req.body ?? {};
 
       if (typeof imageBase64 !== 'string' || imageBase64.length < 20) {
         res.status(400).json({ error: 'Invalid image payload.' });
@@ -164,16 +242,53 @@ async function startServer() {
       }
 
       const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+      const hasFullOverview =
+        mode === 'region' &&
+        typeof fullPageImageBase64 === 'string' &&
+        fullPageImageBase64.length > 40 &&
+        fullPageImageBase64.length <= MAX_BASE64_LENGTH;
+      const cleanOverviewBase64 = hasFullOverview
+        ? fullPageImageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '')
+        : null;
+
+      const summaryNote =
+        wholePaperSummary && typeof wholePaperSummary === 'object'
+          ? `\nWhole-paper typography hint: ${JSON.stringify(wholePaperSummary)}`
+          : '';
 
       const systemInstruction =
         mode === 'region'
-          ? 'OCR this cropped PDF region verbatim (preserve Arabic, English, Arabic-Indic ٠-٩ vs 0-9 digits). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 covering all characters. Return dir (r/l), font, wt (300-800), it, al (l/c/r), rot degrees, scan, blur (0-1), grain (0-1).'
-          : 'Fast OCR for PDF editing. Split labels from values into SEPARATE blocks (e.g. "التاريخ :" separate from "٢٠٢٤/١٢/٨", "No :" separate from "31015382"). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 hugging ONLY that block characters (zero extra vertical padding). Preserve Arabic & digits verbatim. Fields: dir (r/l), font, wt (300-800), it, al (l/c/r), rot deg. Page: scan, blur (0-1), grain (0-1).';
+          ? hasFullOverview
+            ? 'You receive TWO images: IMAGE 1 = FULL PAGE OVERVIEW (red dashed box shows target location on the whole paper), IMAGE 2 = ZOOMED CROP of that region. Use IMAGE 1 (the WHOLE PAPER) to judge font family consistently (e.g. arabic_naskh for classic/printed Arabic documents/receipts vs arabic_sans for modern sans), wt (300-800), and true alignment al (l/c/r relative to enclosing table cell, column, or full page center — e.g. centered headers/cell values MUST return "c"). Use IMAGE 2 (ZOOMED CROP) for exact verbatim OCR (Arabic, English, ٠-٩ vs 0-9) and tight box_2d [ymin,xmin,ymax,xmax] 0-1000 relative ONLY to IMAGE 2.'
+            : 'OCR this cropped PDF region verbatim (preserve Arabic, English, Arabic-Indic ٠-٩ vs 0-9 digits). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 covering all characters. Return dir (r/l), font, wt (300-800), it, al (l/c/r), rot degrees, scan, blur (0-1), grain (0-1).'
+          : 'Fast OCR for PDF editing from the whole paper perspective. Split labels from values into SEPARATE blocks (e.g. "التاريخ :" separate from "٢٠٢٤/١٢/٨", "No :" separate from "31015382"). Tight box_2d [ymin,xmin,ymax,xmax] 0-1000 hugging ONLY that block characters (zero extra vertical padding). Preserve Arabic & digits verbatim. Judge font family consistently across body text of the whole paper (arabic_naskh vs arabic_sans vs serif vs sans), wt (300-800), it, and true alignment al (l/c/r relative to enclosing table cell/column/page — return "c" whenever centered in a cell or on the page!), rot deg. Page: scan, blur (0-1), grain (0-1).';
 
       const promptText =
         mode === 'region'
-          ? 'OCR cropped region to JSON.'
-          : 'OCR editable text blocks to JSON.';
+          ? hasFullOverview
+            ? `Use IMAGE 1 (full paper) for font/weight/alignment and OCR IMAGE 2 (zoomed crop) to JSON.${summaryNote}`
+            : `OCR cropped region to JSON.${summaryNote}`
+          : `OCR editable text blocks to JSON.${summaryNote}`;
+
+      const inputParts: any[] = [];
+      if (cleanOverviewBase64) {
+        inputParts.push({ type: 'text', text: 'IMAGE 1 = FULL PAGE OVERVIEW (use for global paper font family, weight, and alignment):' });
+        inputParts.push({
+          type: 'image',
+          mime_type: 'image/jpeg',
+          data: cleanOverviewBase64,
+        });
+        inputParts.push({ type: 'text', text: 'IMAGE 2 = ZOOMED TARGET REGION (OCR verbatim & return box_2d 0-1000 in THIS crop):' });
+      }
+      inputParts.push({
+        type: 'image',
+        mime_type: mimeType,
+        data: cleanBase64,
+      });
+      inputParts.push({
+        type: 'text',
+        text: promptText,
+      });
 
       let clientDisconnected = false;
       const onClose = () => {
@@ -191,17 +306,7 @@ async function startServer() {
               ai.interactions.create({
                 model: 'gemini-3.5-flash-lite',
                 system_instruction: systemInstruction,
-                input: [
-                  {
-                    type: 'image',
-                    mime_type: mimeType,
-                    data: cleanBase64,
-                  },
-                  {
-                    type: 'text',
-                    text: promptText,
-                  },
-                ],
+                input: inputParts,
                 generation_config: {
                   thinking_level: 'minimal',
                 },

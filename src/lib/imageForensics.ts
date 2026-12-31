@@ -1,5 +1,6 @@
 import type { BoundingBoxNorm, BrushStroke, TextBlock } from '../types/pdf';
 import { containsArabicLetters, getFontCssFamily, isPureArabicDigits } from './fonts';
+import { createWholePaperOverviewImage, measureAvailablePaperSpanPx } from './wholePaperContext';
 
 interface RGB {
   r: number;
@@ -357,22 +358,24 @@ function measureDeSkewedInkHeight(
 
   const ys: number[] = [];
   const stepX = Math.max(1, Math.floor(sw / 180));
+  const bgThreshold = Math.max(22, Math.min(30, bgLum * 0.13));
   for (let y = 0; y < sh; y++) {
     for (let x = 0; x < sw; x += stepX) {
       const i = (y * sw + x) * 4;
       const lum = luminance(data[i], data[i + 1], data[i + 2]);
       const diff = darkOnLight ? bgLum - lum : lum - bgLum;
-      if (diff > 36) {
+      if (diff > bgThreshold) {
         const ry = (x - sw / 2) * sinA + (y - sh / 2) * cosA;
         ys.push(ry);
       }
     }
   }
-  if (ys.length < 10) return Math.max(6, sh * 0.72);
+  if (ys.length < 10) return Math.max(6, sh * 0.78);
   ys.sort((a, b) => a - b);
-  const pLow = ys[Math.floor(ys.length * 0.03)];
-  const pHigh = ys[Math.floor(ys.length * 0.97)];
-  return Math.max(6, pHigh - pLow);
+  // Reject only single-pixel dust outliers (0.5%..99.5%) so real ascender tips and dots are never trimmed
+  const pLow = ys[Math.floor(ys.length * 0.005)];
+  const pHigh = ys[Math.floor(ys.length * 0.995)];
+  return Math.max(6, pHigh - pLow + 1);
 }
 
 /**
@@ -404,15 +407,18 @@ function measureOriginalInkMetrics(
   const ys: number[] = [];
   let inkWeightSum = 0;
   let totalSampled = 0;
-  const step = Math.max(1, Math.floor(Math.min(bw, bh) / 48));
+  // Keep vertical sampling dense (1px on standard line boxes) so thin ascender/descender tips are never skipped
+  const stepY = bh <= 140 ? 1 : Math.max(1, Math.floor(bh / 90));
+  const stepX = bw <= 220 ? 1 : Math.max(1, Math.floor(bw / 160));
+  const diffThresh = Math.max(22, Math.min(30, bgLum * 0.13));
 
-  for (let y = 0; y < bh; y += step) {
-    for (let x = 0; x < bw; x += step) {
+  for (let y = 0; y < bh; y += stepY) {
+    for (let x = 0; x < bw; x += stepX) {
       totalSampled++;
       const i = (y * bw + x) * 4;
       const lum = luminance(data[i], data[i + 1], data[i + 2]);
       const diff = darkOnLight ? bgLum - lum : lum - bgLum;
-      if (diff > 34) {
+      if (diff > diffThresh) {
         const rx = (x - bw / 2) * cosA - (y - bh / 2) * sinA;
         const ry = (x - bw / 2) * sinA + (y - bh / 2) * cosA;
         xs.push(rx);
@@ -423,18 +429,18 @@ function measureOriginalInkMetrics(
   }
 
   if (xs.length < 6 || ys.length < 6 || totalSampled === 0) {
-    return { inkWidthPx: bw * 0.9, inkHeightPx: bh * 0.72, inkAreaRatio: 0.25 };
+    return { inkWidthPx: bw * 0.9, inkHeightPx: bh * 0.78, inkAreaRatio: 0.25 };
   }
 
   xs.sort((a, b) => a - b);
   ys.sort((a, b) => a - b);
-  const xLo = xs[Math.floor(xs.length * 0.02)];
-  const xHi = xs[Math.floor(xs.length * 0.98)];
-  const yLo = ys[Math.floor(ys.length * 0.03)];
-  const yHi = ys[Math.floor(ys.length * 0.97)];
-  const inkW = Math.max(4, xHi - xLo);
-  const inkH = Math.max(6, yHi - yLo);
-  const tightAreaInSamples = (inkW * inkH) / Math.max(1, step * step);
+  const xLo = xs[Math.floor(xs.length * 0.005)];
+  const xHi = xs[Math.floor(xs.length * 0.995)];
+  const yLo = ys[Math.floor(ys.length * 0.005)];
+  const yHi = ys[Math.floor(ys.length * 0.995)];
+  const inkW = Math.max(4, xHi - xLo + 1);
+  const inkH = Math.max(6, yHi - yLo + 1);
+  const tightAreaInSamples = (inkW * inkH) / Math.max(1, stepX * stepY);
   const inkAreaRatio = clamp(inkWeightSum / Math.max(1, tightAreaInSamples), 0.08, 0.78);
 
   return { inkWidthPx: inkW, inkHeightPx: inkH, inkAreaRatio };
@@ -867,9 +873,9 @@ function measureRenderedInkHeightPx(
   cssFamily: string,
   refFontPx = 64,
 ): number {
-  const sample = (text || '٢٠٢٤8A').slice(0, 18);
+  const sample = (text || '٢٠٢٤8A').slice(0, 24);
   const c = document.createElement('canvas');
-  c.width = 900;
+  c.width = 1000;
   c.height = 180;
   const ctx = c.getContext('2d', { willReadFrequently: true })!;
   ctx.font = `${italic ? 'italic ' : ''}${fontWeight} ${refFontPx}px ${cssFamily}`;
@@ -883,7 +889,7 @@ function measureRenderedInkHeightPx(
   let maxY = 0;
   for (let y = 0; y < c.height; y++) {
     for (let x = 0; x < c.width; x++) {
-      if (d[(y * c.width + x) * 4 + 3] > 80) {
+      if (d[(y * c.width + x) * 4 + 3] > 96) {
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
       }
@@ -975,7 +981,7 @@ export function renderEditedBlockPatch(
   block: TextBlock,
   pageHeightPt: number,
   dpiScale = 2.0,
-  options?: { transparentBackground?: boolean },
+  options?: { transparentBackground?: boolean; otherBlocks?: TextBlock[] },
 ): RenderedPatch {
   const cw = pageCanvas.width;
   const ch = pageCanvas.height;
@@ -1007,24 +1013,103 @@ export function renderEditedBlockPatch(
   const fontSpec = (px: number) =>
     `${block.style.italic ? 'italic ' : ''}${block.style.fontWeight} ${px}px ${cssFamily}`;
 
-  // Use user's fontSizePt relative to pageHeightPt directly (calibrated on extraction via exact ink height!)
+  // Use user's fontSizePt relative to pageHeightPt directly (calibrated against whole paper + original ink!)
   const fontSizeBasePx = Math.max(4, block.style.fontSizePt * ptToBasePx);
   const lines = block.text.split(/\r?\n/);
 
-  const patchLeftBase = clamp(block.box.x * cw - padLeftPx, 0, cw - 6);
-  const patchTopBase = clamp(block.box.y * ch - padTopPx, 0, ch - 6);
-  const patchWBase = clamp(baseW + padLeftPx + padRightPx, 8, cw - patchLeftBase);
-  const patchHBase = clamp(
+  const eraseLeftBase = clamp(block.box.x * cw - padLeftPx, 0, cw - 6);
+  const eraseTopBase = clamp(block.box.y * ch - padTopPx, 0, ch - 6);
+  const eraseWBase = clamp(baseW + padLeftPx + padRightPx, 8, cw - eraseLeftBase);
+  const eraseHBase = clamp(
     baseH + padTopPx + padBottomPx + (lines.length > 1 ? (lines.length - 1) * fontSizeBasePx * block.style.lineHeight : 0),
     8,
-    ch - patchTopBase,
+    ch - eraseTopBase,
   );
 
-  // On scanned/photographed PDFs, render the text at 1.0x NATIVE pixel pitch so edges match
-  // the real camera/JPEG softness of adjacent unedited lines (no "brand new vector" contrast!).
-  // For native digital PDFs, stay razor sharp even on tinted table cells!
+  // On scanned/photographed PDFs, render at 1.0x NATIVE pixel pitch so edges match adjacent lines.
   const isPhotoRender = block.source !== 'native' && metrics.isPhotoOrScan;
   const renderScale = isPhotoRender ? 1.0 : Math.max(1.0, dpiScale);
+
+  // Measure rendered width at FULL 100% target fontSizePt first
+  const measureCtx = document.createElement('canvas').getContext('2d')!;
+  let effectiveFontSizeScaled = fontSizeBasePx * renderScale;
+  measureCtx.font = fontSpec(effectiveFontSizeScaled);
+  if ('letterSpacing' in measureCtx && Math.abs(block.style.letterSpacingPt) > 0.001) {
+    (measureCtx as any).letterSpacing = `${block.style.letterSpacingPt * ptToBasePx * renderScale}px`;
+  }
+
+  let maxLineWidthScaled = 0;
+  for (const line of lines) {
+    const w = measureCtx.measureText(line || ' ').width;
+    if (w > maxLineWidthScaled) maxLineWidthScaled = w;
+  }
+  const maxLineWidthBase = maxLineWidthScaled / renderScale;
+
+  // Whole-paper perspective: measure real blank paper clearance to the LEFT & RIGHT of block.box
+  // before colliding with table borders, neighbor words, or margins!
+  const span = measureAvailablePaperSpanPx(pageCanvas, block.box, options?.otherBlocks, block.id);
+  let maxExpandableBaseW = baseW;
+  let overflowLeftBase = 0;
+  let overflowRightBase = 0;
+
+  if (maxLineWidthBase > baseW * 1.01) {
+    if (block.style.align === 'right') {
+      maxExpandableBaseW = baseW + span.freeLeftPx;
+      overflowLeftBase = Math.min(span.freeLeftPx, Math.max(0, maxLineWidthBase - baseW + 4));
+    } else if (block.style.align === 'left') {
+      maxExpandableBaseW = baseW + span.freeRightPx;
+      overflowRightBase = Math.min(span.freeRightPx, Math.max(0, maxLineWidthBase - baseW + 4));
+    } else {
+      const symHalf = Math.min(span.freeLeftPx, span.freeRightPx);
+      maxExpandableBaseW = baseW + symHalf * 2;
+      const halfNeed = Math.max(0, (maxLineWidthBase - baseW) / 2 + 4);
+      overflowLeftBase = Math.min(span.freeLeftPx, halfNeed);
+      overflowRightBase = Math.min(span.freeRightPx, halfNeed);
+    }
+  }
+
+  const maxAllowedWidthScaled = Math.max(maxExpandableBaseW * renderScale, 10);
+  let horizontalScale = 1;
+  // ONLY shrink gently if edited text STILL exceeds ALL open blank paper space on its cell/row!
+  if (
+    block.fitMode === 'auto' &&
+    block.text !== block.originalText &&
+    maxLineWidthScaled > maxAllowedWidthScaled * 1.04
+  ) {
+    const ratio = maxAllowedWidthScaled / maxLineWidthScaled;
+    if (ratio >= 0.85) {
+      horizontalScale = ratio;
+    } else {
+      horizontalScale = 0.86;
+      effectiveFontSizeScaled = effectiveFontSizeScaled * clamp((ratio / 0.86) * 1.02, 0.72, 1);
+    }
+  }
+
+  // Union of original erase rect + expanded text drawing bounds (never erasing outside eraseRect!)
+  const rotExtraYBase =
+    Math.abs(effectiveAngle) > 0.2
+      ? Math.ceil(Math.sin((Math.abs(effectiveAngle) * Math.PI) / 180) * ((overflowLeftBase + overflowRightBase + baseW) * 0.5))
+      : 0;
+  const textLeftBase = clamp(block.box.x * cw + offsetXPx - overflowLeftBase - 3, 0, cw - 6);
+  const textRightBase = clamp((block.box.x + block.box.w) * cw + offsetXPx + overflowRightBase + 3, textLeftBase + 8, cw);
+  const textTopBase = clamp(block.box.y * ch + offsetYPx - rotExtraYBase - 2, 0, ch - 6);
+  const textBotBase = clamp(
+    block.box.y * ch +
+      offsetYPx +
+      baseH +
+      rotExtraYBase +
+      (lines.length > 1 ? (lines.length - 1) * fontSizeBasePx * block.style.lineHeight : 0) +
+      2,
+    textTopBase + 8,
+    ch,
+  );
+
+  const patchLeftBase = Math.min(eraseLeftBase, textLeftBase);
+  const patchTopBase = Math.min(eraseTopBase, textTopBase);
+  const patchRightBase = Math.max(eraseLeftBase + eraseWBase, textRightBase);
+  const patchBotBase = Math.max(eraseTopBase + eraseHBase, textBotBase);
+  const patchWBase = clamp(patchRightBase - patchLeftBase, 8, cw - patchLeftBase);
+  const patchHBase = clamp(patchBotBase - patchTopBase, 8, ch - patchTopBase);
 
   const outW = Math.max(2, Math.ceil(patchWBase * renderScale));
   const outH = Math.max(2, Math.ceil(patchHBase * renderScale));
@@ -1034,67 +1119,42 @@ export function renderEditedBlockPatch(
   const ctx = outCanvas.getContext('2d', { willReadFrequently: true })!;
 
   if (!transparentBg) {
-    // 1. REAL-PAPER-TEXTURE INPAINTING at native canvas resolution using exact user cut margins
+    // 1. REAL-PAPER-TEXTURE INPAINTING strictly inside eraseRect (leaving overflow area transparent!)
     let bgBaseCanvas: HTMLCanvasElement;
     if (block.eraseBackground) {
       bgBaseCanvas = inpaintInkWithRealPaperTexture(
         pageCanvas,
-        patchLeftBase,
-        patchTopBase,
-        patchWBase,
-        patchHBase,
+        eraseLeftBase,
+        eraseTopBase,
+        eraseWBase,
+        eraseHBase,
         metrics,
         effectiveAngle,
         { top: padTopPx, right: padRightPx, bottom: padBottomPx, left: padLeftPx },
       );
     } else {
       bgBaseCanvas = document.createElement('canvas');
-      bgBaseCanvas.width = Math.max(2, Math.ceil(patchWBase));
-      bgBaseCanvas.height = Math.max(2, Math.ceil(patchHBase));
+      bgBaseCanvas.width = Math.max(2, Math.ceil(eraseWBase));
+      bgBaseCanvas.height = Math.max(2, Math.ceil(eraseHBase));
       const bctx = bgBaseCanvas.getContext('2d')!;
       bctx.drawImage(
         pageCanvas,
-        patchLeftBase,
-        patchTopBase,
-        patchWBase,
-        patchHBase,
+        eraseLeftBase,
+        eraseTopBase,
+        eraseWBase,
+        eraseHBase,
         0,
         0,
         bgBaseCanvas.width,
         bgBaseCanvas.height,
       );
     }
-    ctx.drawImage(bgBaseCanvas, 0, 0, outW, outH);
+    const bgDestX = (eraseLeftBase - patchLeftBase) * renderScale;
+    const bgDestY = (eraseTopBase - patchTopBase) * renderScale;
+    ctx.drawImage(bgBaseCanvas, bgDestX, bgDestY, eraseWBase * renderScale, eraseHBase * renderScale);
   }
 
-  // Measure line widths for smart slot fit
-  const measureCtx = document.createElement('canvas').getContext('2d')!;
-  let effectiveFontSizeScaled = fontSizeBasePx * renderScale;
-  measureCtx.font = fontSpec(effectiveFontSizeScaled);
-
-  let maxLineWidthScaled = 0;
-  for (const line of lines) {
-    const w = measureCtx.measureText(line || ' ').width;
-    if (w > maxLineWidthScaled) maxLineWidthScaled = w;
-  }
-
-  const maxAllowedWidthScaled = Math.max(baseW * renderScale, 10);
-  let horizontalScale = 1;
-  // Only auto-shrink/squish when the user ACTUALLY changed the text to something noticeably wider
-  if (
-    block.fitMode === 'auto' &&
-    block.text !== block.originalText &&
-    maxLineWidthScaled > maxAllowedWidthScaled * 1.08
-  ) {
-    const ratio = maxAllowedWidthScaled / maxLineWidthScaled;
-    if (ratio >= 0.85) {
-      horizontalScale = ratio;
-    } else {
-      effectiveFontSizeScaled = effectiveFontSizeScaled * clamp(ratio * 1.03, 0.58, 1);
-    }
-  }
-
-  // 2. Render text on an isolated layer
+  // 2. Render text on an isolated layer anchored cleanly to block.box inside patch canvas
   const textLayer = document.createElement('canvas');
   textLayer.width = outW;
   textLayer.height = outH;
@@ -1179,7 +1239,7 @@ export function renderEditedBlockPatch(
     const d = imgData.data;
     const amp = Math.min(18, Math.max(4, metrics.grainStdDev * block.style.grainStrength * 1.3));
     for (let i = 0; i < d.length; i += 4) {
-      if (tData[i + 3] > 20) {
+      if (tData[i + 3] > 60 && d[i + 3] > 80) {
         const n = (seededNoise(i * 0.29 + 3.7) - 0.5) * 2 * amp;
         d[i] = clamp(d[i] + n, 0, 255);
         d[i + 1] = clamp(d[i + 1] + n, 0, 255);
@@ -1454,11 +1514,12 @@ export function captureBeforeAfterCrops(
   pageHeightPt: number,
   brushStrokes?: BrushStroke[],
   pageWidthPt?: number,
-): { beforeDataUrl: string; afterDataUrl: string } {
+  otherBlocks?: TextBlock[],
+): { beforeDataUrl: string; afterDataUrl: string; fullPageDataUrl: string } {
   const cw = pageCanvas.width;
   const ch = pageCanvas.height;
-  const padX = Math.max(24, Math.round(block.box.h * ch * 1.4));
-  const padY = Math.max(18, Math.round(block.box.h * ch * 0.85));
+  const padX = Math.max(36, Math.round(block.box.h * ch * 2.2));
+  const padY = Math.max(24, Math.round(block.box.h * ch * 1.35));
 
   const sx = clamp(Math.floor(block.box.x * cw) - padX, 0, cw - 10);
   const sy = clamp(Math.floor(block.box.y * ch) - padY, 0, ch - 10);
@@ -1478,34 +1539,157 @@ export function captureBeforeAfterCrops(
   beforeCanvas.getContext('2d')!.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
 
   // Composite live edited patch (+ brush strokes) onto a temp copy of pageCanvas
-  const composite = document.createElement('canvas');
-  composite.width = cw;
-  composite.height = ch;
-  const cctx = composite.getContext('2d')!;
-  cctx.drawImage(pageCanvas, 0, 0);
-  if (brushStrokes && pageWidthPt) {
-    renderBrushStrokesToCanvas(cctx, brushStrokes, cw, ch, pageWidthPt, 'below');
-  }
-  const patch = renderEditedBlockPatch(pageCanvas, block, pageHeightPt, 1.5);
-  cctx.drawImage(
-    patch.canvas,
-    patch.normX * cw,
-    patch.normY * ch,
-    patch.normW * cw,
-    patch.normH * ch,
+  const composite = renderPageAfterCompositeCanvas(
+    pageCanvas,
+    [block],
+    pageHeightPt,
+    brushStrokes,
+    pageWidthPt,
+    otherBlocks ?? [],
   );
-  if (brushStrokes && pageWidthPt) {
-    renderBrushStrokesToCanvas(cctx, brushStrokes, cw, ch, pageWidthPt, 'above');
-  }
 
   const afterCanvas = document.createElement('canvas');
   afterCanvas.width = outW;
   afterCanvas.height = outH;
   afterCanvas.getContext('2d')!.drawImage(composite, sx, sy, sw, sh, 0, 0, outW, outH);
 
+  const fullPageDataUrl = createWholePaperOverviewImage(pageCanvas, block.box, 580, 0.56);
+
   return {
     beforeDataUrl: beforeCanvas.toDataURL('image/jpeg', 0.88),
     afterDataUrl: afterCanvas.toDataURL('image/jpeg', 0.88),
+    fullPageDataUrl,
   };
 }
+
+function blockWasMovedOrResized(block: TextBlock): boolean {
+  const ob = block.originalBox;
+  if (!ob) return false;
+  return (
+    Math.abs(block.box.x - ob.x) > 0.0004 ||
+    Math.abs(block.box.y - ob.y) > 0.0004 ||
+    Math.abs(block.box.w - ob.w) > 0.0004 ||
+    Math.abs(block.box.h - ob.h) > 0.0004
+  );
+}
+
+/**
+ * Composites all modified blocks and brush strokes onto a clean copy of the original page canvas
+ * so every before/after export comparison matches the exact exported PDF appearance.
+ */
+export function renderPageAfterCompositeCanvas(
+  pageCanvas: HTMLCanvasElement,
+  modifiedBlocks: TextBlock[],
+  pageHeightPt: number,
+  brushStrokes?: BrushStroke[],
+  pageWidthPt?: number,
+  allPageBlocks?: TextBlock[],
+): HTMLCanvasElement {
+  const cw = pageCanvas.width;
+  const ch = pageCanvas.height;
+  const composite = document.createElement('canvas');
+  composite.width = cw;
+  composite.height = ch;
+  const cctx = composite.getContext('2d')!;
+  cctx.drawImage(pageCanvas, 0, 0);
+
+  if (brushStrokes && brushStrokes.length > 0 && pageWidthPt) {
+    renderBrushStrokesToCanvas(cctx, brushStrokes, cw, ch, pageWidthPt, 'below');
+  }
+
+  // First erase original boxes for any moved/resized blocks
+  for (const block of modifiedBlocks) {
+    if (!blockWasMovedOrResized(block) || !block.eraseBackground) continue;
+    const erasePatch = renderOriginalBoxErasePatch(pageCanvas, block, pageHeightPt);
+    if (erasePatch) {
+      cctx.drawImage(
+        erasePatch.canvas,
+        erasePatch.normX * cw,
+        erasePatch.normY * ch,
+        erasePatch.normW * cw,
+        erasePatch.normH * ch,
+      );
+    }
+  }
+
+  // Stamp all modified blocks cleanly
+  for (const block of modifiedBlocks) {
+    const moved = blockWasMovedOrResized(block);
+    const patch = renderEditedBlockPatch(pageCanvas, block, pageHeightPt, 1.5, {
+      transparentBackground: moved,
+      otherBlocks: allPageBlocks,
+    });
+    cctx.drawImage(
+      patch.canvas,
+      patch.normX * cw,
+      patch.normY * ch,
+      patch.normW * cw,
+      patch.normH * ch,
+    );
+  }
+
+  if (brushStrokes && brushStrokes.length > 0 && pageWidthPt) {
+    renderBrushStrokesToCanvas(cctx, brushStrokes, cw, ch, pageWidthPt, 'above');
+  }
+
+  return composite;
+}
+
+/**
+ * Crops identical padded before/after comparison thumbnails from original and composited page canvases.
+ */
+export function captureRegionComparisonPair(
+  beforePageCanvas: HTMLCanvasElement,
+  afterPageCanvas: HTMLCanvasElement,
+  regionNorm: BoundingBoxNorm,
+  padXNorm = 0.03,
+  padYNorm = 0.025,
+): { beforeDataUrl: string; afterDataUrl: string } {
+  const cw = beforePageCanvas.width;
+  const ch = beforePageCanvas.height;
+
+  const padX = Math.max(28, Math.round(regionNorm.h * ch * 1.4), Math.round(padXNorm * cw));
+  const padY = Math.max(22, Math.round(regionNorm.h * ch * 1.15), Math.round(padYNorm * ch));
+
+  const sx = clamp(Math.floor(regionNorm.x * cw) - padX, 0, cw - 12);
+  const sy = clamp(Math.floor(regionNorm.y * ch) - padY, 0, ch - 12);
+  const ex = clamp(Math.ceil((regionNorm.x + regionNorm.w) * cw) + padX, sx + 12, cw);
+  const ey = clamp(Math.ceil((regionNorm.y + regionNorm.h) * ch) + padY, sy + 12, ch);
+  const sw = ex - sx;
+  const sh = ey - sy;
+
+  const maxTarget = 620;
+  const minTarget = 260;
+  const scale =
+    Math.max(sw, sh) < minTarget
+      ? Math.min(2.6, minTarget / Math.max(1, sw, sh))
+      : Math.max(sw, sh) > maxTarget
+        ? maxTarget / Math.max(sw, sh)
+        : 1;
+
+  const outW = Math.max(24, Math.round(sw * scale));
+  const outH = Math.max(24, Math.round(sh * scale));
+
+  const beforeCanvas = document.createElement('canvas');
+  beforeCanvas.width = outW;
+  beforeCanvas.height = outH;
+  const bctx = beforeCanvas.getContext('2d')!;
+  bctx.imageSmoothingEnabled = true;
+  bctx.imageSmoothingQuality = 'high';
+  bctx.drawImage(beforePageCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  const afterCanvas = document.createElement('canvas');
+  afterCanvas.width = outW;
+  afterCanvas.height = outH;
+  const actx = afterCanvas.getContext('2d')!;
+  actx.imageSmoothingEnabled = true;
+  actx.imageSmoothingQuality = 'high';
+  actx.drawImage(afterPageCanvas, sx, sy, sw, sh, 0, 0, outW, outH);
+
+  return {
+    beforeDataUrl: beforeCanvas.toDataURL('image/jpeg', 0.9),
+    afterDataUrl: afterCanvas.toDataURL('image/jpeg', 0.9),
+  };
+}
+
 

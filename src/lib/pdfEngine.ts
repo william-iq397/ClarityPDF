@@ -13,13 +13,21 @@ import {
 } from './fonts';
 import {
   autoCalibrateStyleToOriginal,
+  captureRegionComparisonPair,
   renderBrushStrokesToCanvas,
   renderEditedBlockPatch,
   renderOriginalBoxErasePatch,
+  renderPageAfterCompositeCanvas,
   renderSingleBrushStrokePatch,
   sampleBlockPixels,
   snapBoxToInk,
 } from './imageForensics';
+import {
+  buildWholePaperAiSummary,
+  buildWholePaperContext,
+  createWholePaperOverviewImage,
+  harmonizeBlocksWithWholePaper,
+} from './wholePaperContext';
 
 // Bundle worker locally so it works in sandboxed iframes and offline environments
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
@@ -313,9 +321,13 @@ export async function extractNativeBlocks(
     });
   }
 
+  const harmonizedBlocks = harmonizeBlocksWithWholePaper(blocks, pageCanvas, heightPt, {
+    preserveExplicitAlign: false,
+  });
+
   // Only auto-run visual OCR when the PDF genuinely lacks readable text (scans/photos/garbled CID encoding).
   // Digital PDFs (including English, numbers, and readable Arabic) open instantaneously.
-  return { blocks, needsVisualOcr: sparseOrBroken };
+  return { blocks: harmonizedBlocks, needsVisualOcr: sparseOrBroken };
 }
 
 function canvasToJpegBase64(canvas: HTMLCanvasElement, maxSide = 1600, quality = 0.86): string {
@@ -375,6 +387,7 @@ export async function analyzePageWithAI(
   heightPt: number,
   cropNorm?: BoundingBoxNorm,
   signal?: AbortSignal,
+  existingBlocks?: TextBlock[],
 ): Promise<{
   blocks: TextBlock[];
   isScannedOrPhoto: boolean;
@@ -384,6 +397,7 @@ export async function analyzePageWithAI(
 }> {
   let targetCanvas = pageCanvas;
   const mode: 'full' | 'region' = cropNorm ? 'region' : 'full';
+  let fullPageImageBase64: string | undefined;
 
   if (cropNorm) {
     const sx = Math.max(0, Math.floor(cropNorm.x * pageCanvas.width));
@@ -396,8 +410,11 @@ export async function analyzePageWithAI(
     const cctx = cropCanvas.getContext('2d')!;
     cctx.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
     targetCanvas = cropCanvas;
+    // Send lightweight full-page overview with crop highlighted so AI sees the whole paper!
+    fullPageImageBase64 = createWholePaperOverviewImage(pageCanvas, cropNorm, 580, 0.56);
   }
 
+  const wholePaperSummary = buildWholePaperAiSummary(existingBlocks ?? [], pageCanvas, heightPt);
   const dataUrl = canvasToJpegBase64(targetCanvas, cropNorm ? 840 : 960, cropNorm ? 0.8 : 0.68);
   const response = await fetch('/api/analyze-page', {
     method: 'POST',
@@ -405,6 +422,8 @@ export async function analyzePageWithAI(
     signal,
     body: JSON.stringify({
       imageBase64: dataUrl,
+      fullPageImageBase64,
+      wholePaperSummary,
       mimeType: 'image/jpeg',
       width: targetCanvas.width,
       height: targetCanvas.height,
@@ -418,6 +437,7 @@ export async function analyzePageWithAI(
   }
 
   const data = (await response.json()) as ServerAnalyzeResponse;
+  const wholePaperCtx = buildWholePaperContext(pageCanvas, existingBlocks ?? [], heightPt);
 
   // Preload matched fonts BEFORE measuring rendered glyph ink height
   const uniqueFonts = new Set(
@@ -535,8 +555,14 @@ export async function analyzePageWithAI(
     };
   });
 
+  const harmonizedBlocks = harmonizeBlocksWithWholePaper(blocks, pageCanvas, heightPt, {
+    existingBlocks,
+    preserveExplicitAlign: mode === 'full',
+  });
+  void wholePaperCtx;
+
   return {
-    blocks,
+    blocks: harmonizedBlocks,
     isScannedOrPhoto: data.isScannedOrPhoto,
     estimatedBlur: data.estimatedBlur,
     estimatedGrain: data.estimatedGrain,
@@ -710,6 +736,7 @@ export async function exportEditedPdf(
         const moved = hasBlockMovedOrResized(block);
         const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.5, {
           transparentBackground: moved,
+          otherBlocks: pageState.blocks,
         });
         await stampPatch(patch);
       }
@@ -749,6 +776,7 @@ export async function exportEditedPdf(
         const moved = hasBlockMovedOrResized(block);
         const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.0, {
           transparentBackground: moved,
+          otherBlocks: pageState.blocks,
         });
         cctx.drawImage(
           patch.canvas,
@@ -801,4 +829,157 @@ export function triggerPdfDownload(bytes: Uint8Array, originalFileName: string) 
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export interface ExportReviewItem {
+  id: string;
+  pageIndex: number;
+  kind: 'block' | 'brush';
+  blockId?: string;
+  changeLabels: string[];
+  originalText: string;
+  newText: string;
+  strokeCount?: number;
+  beforeDataUrl: string;
+  afterDataUrl: string;
+}
+
+/**
+ * Generates high-clarity before & after visual comparisons for EVERY changed item
+ * (edited text, moved/resized blocks, style edits, manual additions, and brush strokes)
+ * so the user can review and confirm everything before downloading the PDF.
+ */
+export async function buildExportReviewItems(
+  session: LoadedPdfSession,
+  pages: PageState[],
+): Promise<ExportReviewItem[]> {
+  const items: ExportReviewItem[] = [];
+
+  for (let i = 0; i < pages.length; i++) {
+    const pageState = pages[i];
+    const modifiedBlocks = pageState.blocks.filter(isBlockModified);
+    const strokes = pageState.brushStrokes ?? [];
+    if (modifiedBlocks.length === 0 && strokes.length === 0) continue;
+
+    let pageCanvas = session.pageCanvases.get(i);
+    if (!pageCanvas) {
+      const rendered = await renderPageToCanvas(session, i);
+      pageCanvas = rendered.canvas;
+    }
+
+    await Promise.all(
+      modifiedBlocks.map((b) =>
+        ensureFontLoaded(b.style.fontFamily, b.style.fontWeight, b.style.italic),
+      ),
+    );
+
+    const afterComposite = renderPageAfterCompositeCanvas(
+      pageCanvas,
+      modifiedBlocks,
+      pageState.heightPt,
+      strokes,
+      pageState.widthPt,
+      pageState.blocks,
+    );
+
+    for (const block of modifiedBlocks) {
+      const moved = hasBlockMovedOrResized(block);
+      const ob = block.originalBox ?? block.box;
+      const minX = Math.max(0, Math.min(ob.x, block.box.x));
+      const minY = Math.max(0, Math.min(ob.y, block.box.y));
+      const maxX = Math.min(1, Math.max(ob.x + ob.w, block.box.x + block.box.w));
+      const maxY = Math.min(1, Math.max(ob.y + ob.h, block.box.y + block.box.h));
+
+      const unionBox: BoundingBoxNorm = {
+        x: minX,
+        y: minY,
+        w: Math.max(0.01, maxX - minX),
+        h: Math.max(0.01, maxY - minY),
+      };
+
+      const labels: string[] = [];
+      if (block.source === 'manual') {
+        labels.push('إضافة نص');
+      } else if (block.text !== block.originalText) {
+        labels.push('تعديل نص');
+      }
+      if (moved) {
+        labels.push('نقل / تحجيم');
+      }
+      const styleChanged =
+        block.style.fontFamily !== block.originalStyle.fontFamily ||
+        Math.abs(block.style.fontSizePt - block.originalStyle.fontSizePt) > 0.05 ||
+        block.style.fontWeight !== block.originalStyle.fontWeight ||
+        block.style.italic !== block.originalStyle.italic ||
+        block.style.color.toLowerCase() !== block.originalStyle.color.toLowerCase() ||
+        block.style.align !== block.originalStyle.align;
+      if (styleChanged && labels.length === 0) {
+        labels.push('تعديل تنسيق');
+      } else if (styleChanged) {
+        labels.push('تنسيق');
+      }
+      if (labels.length === 0) {
+        labels.push('ضبط الموضع');
+      }
+
+      const { beforeDataUrl, afterDataUrl } = captureRegionComparisonPair(
+        pageCanvas,
+        afterComposite,
+        unionBox,
+      );
+
+      items.push({
+        id: `blk_${block.id}`,
+        pageIndex: i,
+        kind: 'block',
+        blockId: block.id,
+        changeLabels: labels,
+        originalText: block.source === 'manual' ? '' : block.originalText,
+        newText: block.text,
+        beforeDataUrl,
+        afterDataUrl,
+      });
+    }
+
+    if (strokes.length > 0) {
+      let minX = 1;
+      let minY = 1;
+      let maxX = 0;
+      let maxY = 0;
+      for (const s of strokes) {
+        for (const p of s.points) {
+          if (p.x < minX) minX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      const strokeBox: BoundingBoxNorm = {
+        x: Math.max(0, minX),
+        y: Math.max(0, minY),
+        w: Math.max(0.04, Math.min(1, maxX) - Math.max(0, minX)),
+        h: Math.max(0.03, Math.min(1, maxY) - Math.max(0, minY)),
+      };
+      const { beforeDataUrl, afterDataUrl } = captureRegionComparisonPair(
+        pageCanvas,
+        afterComposite,
+        strokeBox,
+        0.04,
+        0.035,
+      );
+      items.push({
+        id: `brush_p_${i}`,
+        pageIndex: i,
+        kind: 'brush',
+        changeLabels: ['فرشاة المسح'],
+        originalText: '',
+        newText: '',
+        strokeCount: strokes.length,
+        beforeDataUrl,
+        afterDataUrl,
+      });
+    }
+  }
+
+  return items;
 }

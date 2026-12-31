@@ -1,0 +1,49 @@
+appId: com.claritypdf.desktop
+productName: ClarityPDF
+copyright: Copyright © ClarityPDF
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: "${productName}-Setup-${version}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: ClarityPDF
+
+mac:
+  target:
+    - target: dmg
+      arch:
+        - x64
+        - arm64
+  artifactName: "${productName}-${version}-${arch}.${ext}"
+  category: public.app-category.productivity
+
+linux:
+  target:
+    - AppImage
+  category: Office
+
+publish:
+  provider: github
+  owner: YOUR_GITHUB_ORG_OR_USER
+  repo: YOUR_CLARITYPDF_RELEASES_REPO
+  releaseType: release

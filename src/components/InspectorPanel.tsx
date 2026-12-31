@@ -116,7 +116,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
     return (
       <aside
         dir="rtl"
-        className="w-[min(340px,92vw)] lg:w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
+        className="w-[min(340px,92vw)] lg:w-[300px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
       >
         <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
           <button
@@ -158,7 +158,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
           </div>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-4 py-4 pb-[max(24px,env(safe-area-inset-bottom))] space-y-5">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden px-3.5 py-4 pb-[max(24px,env(safe-area-inset-bottom))] space-y-5 min-w-0">
           {/* Content Editor */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
@@ -250,9 +250,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
 
             {/* Size + Weight */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
-                <label htmlFor="font-size-input" className="block text-[11px] text-[#6b7280] mb-1">
+            <div className="grid grid-cols-2 gap-2">
+              <div className="min-w-0">
+                <label htmlFor="font-size-input" className="block text-[11px] text-[#6b7280] mb-1 truncate">
                   الحجم (نقطة)
                 </label>
                 <input
@@ -270,12 +270,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       true,
                     );
                   }}
-                  className="w-full h-9 rounded-lg border border-[#d1d5db] bg-white px-2.5 text-xs font-mono-tabular text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                  className="w-full min-w-0 h-9 rounded-lg border border-[#d1d5db] bg-white px-2 text-xs font-mono-tabular text-[#111827] focus:border-[#2563eb] focus:outline-none"
                 />
               </div>
 
-              <div>
-                <label htmlFor="font-weight-select" className="block text-[11px] text-[#6b7280] mb-1">
+              <div className="min-w-0">
+                <label htmlFor="font-weight-select" className="block text-[11px] text-[#6b7280] mb-1 truncate">
                   السُمك
                 </label>
                 <select
@@ -288,7 +288,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       true,
                     )
                   }
-                  className="w-full h-9 rounded-lg border border-[#d1d5db] bg-white px-2 text-xs text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                  className="w-full min-w-0 h-9 rounded-lg border border-[#d1d5db] bg-white px-1.5 text-xs text-[#111827] focus:border-[#2563eb] focus:outline-none"
                 >
                   {WEIGHT_OPTIONS.map((w) => (
                     <option key={w.value} value={w.value}>
@@ -300,8 +300,8 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
 
             {/* Alignment + Italic + Direction */}
-            <div className="flex items-center gap-2">
-              <div className="flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] flex-1 min-w-0">
                 {(['right', 'center', 'left'] as TextAlign[]).map((align) => {
                   const Icon = align === 'left' ? AlignLeft : align === 'center' ? AlignCenter : AlignRight;
                   const active = selectedBlock.style.align === align;
@@ -317,7 +317,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         )
                       }
                       title={`محاذاة لـ${alignLabel}`}
-                      className={`flex-1 h-7 rounded-md flex items-center justify-center transition-colors ${
+                      className={`flex-1 min-w-0 h-7 rounded-md flex items-center justify-center transition-colors ${
                         active ? 'bg-white text-[#111827] shadow-sm' : 'text-[#6b7280] hover:text-[#111827]'
                       }`}
                     >
@@ -336,7 +336,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   )
                 }
                 title="خط مائل"
-                className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors ${
+                className={`w-8 h-8 rounded-lg border flex items-center justify-center transition-colors shrink-0 ${
                   selectedBlock.style.italic
                     ? 'bg-[#eef2ff] border-[#2563eb] text-[#2563eb]'
                     : 'bg-white border-[#e5e7eb] text-[#6b7280] hover:text-[#111827]'
@@ -368,9 +368,9 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
             </div>
 
             {/* Ink Color + Eyedropper */}
-            <div>
+            <div className="min-w-0">
               <label className="block text-[11px] text-[#6b7280] mb-1">لون الحبر</label>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
                 <input
                   type="color"
                   value={selectedBlock.style.color}
@@ -387,6 +387,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <input
                   type="text"
                   dir="ltr"
+                  size={7}
                   value={selectedBlock.style.color}
                   onChange={(e) => {
                     const v = e.target.value;
@@ -398,18 +399,18 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       );
                     }
                   }}
-                  className="flex-1 h-9 rounded-lg border border-[#d1d5db] bg-white px-2.5 text-xs font-mono-tabular text-center text-[#111827] focus:border-[#2563eb] focus:outline-none"
+                  className="flex-1 min-w-0 w-0 h-9 rounded-lg border border-[#d1d5db] bg-white px-2 text-xs font-mono-tabular text-center text-[#111827] focus:border-[#2563eb] focus:outline-none"
                 />
                 <button
                   onClick={onToggleEyedropper}
                   title="التقاط لون الحبر مباشرة من الصفحة"
-                  className={`h-9 px-2.5 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  className={`h-9 px-2.5 rounded-lg border flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                     eyedropperActive
                       ? 'bg-[#2563eb] border-[#2563eb] text-white'
                       : 'bg-white border-[#d1d5db] text-[#374151] hover:bg-[#f9fafb]'
                   }`}
                 >
-                  <Pipette className="w-3.5 h-3.5" />
+                  <Pipette className="w-3.5 h-3.5 shrink-0" />
                   التقاط
                 </button>
               </div>
@@ -489,7 +490,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                   />
                 </div>
 
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-4 gap-1.5 min-w-0">
                   {(
                     [
                       { key: 'top', label: 'أعلى' },
@@ -498,10 +499,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                       { key: 'left', label: 'يسار' },
                     ] as const
                   ).map(({ key: side, label }) => (
-                    <div key={side}>
+                    <div key={side} className="min-w-0">
                       <label
                         htmlFor={`cut-pad-${side}`}
-                        className="block text-[10px] text-[#6b7280] mb-0.5 text-center"
+                        className="block text-[10px] text-[#6b7280] mb-0.5 text-center truncate"
                       >
                         {label}
                       </label>
@@ -514,7 +515,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                         step={0.5}
                         value={pad[side]}
                         onChange={(e) => setSide(side, Number(e.target.value))}
-                        className="w-full h-7 rounded-md border border-[#d1d5db] bg-white px-1 text-[11px] text-center font-mono-tabular text-[#111827] focus:border-amber-500 focus:outline-none"
+                        className="w-full min-w-0 h-7 rounded-md border border-[#d1d5db] bg-white px-0.5 text-[11px] text-center font-mono-tabular text-[#111827] focus:border-amber-500 focus:outline-none"
                       />
                     </div>
                   ))}
@@ -547,7 +548,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
               <input
                 type="color"
                 value={brushColor}
@@ -566,7 +567,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               )}
               <span
                 dir="ltr"
-                className="flex-1 h-8 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-2 text-[11px] font-mono-tabular text-[#374151] flex items-center justify-center"
+                className="flex-1 min-w-0 h-8 rounded-lg border border-[#e5e7eb] bg-[#f9fafb] px-1.5 text-[11px] font-mono-tabular text-[#374151] flex items-center justify-center truncate"
               >
                 {brushColor.toLowerCase()}
               </span>
@@ -580,7 +581,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                     : 'bg-white border-[#d1d5db] text-[#374151] hover:bg-[#f9fafb]'
                 }`}
               >
-                <Pipette className="w-3.5 h-3.5" />
+                <Pipette className="w-3.5 h-3.5 shrink-0" />
                 التقاط
               </button>
             </div>
@@ -614,12 +615,12 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
               />
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <div className="flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] flex-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] flex-1 min-w-0">
                 <button
                   type="button"
                   onClick={() => onChangeBrushLayer('below')}
-                  className={`flex-1 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                  className={`flex-1 min-w-0 py-1 px-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                     brushLayer === 'below'
                       ? 'bg-white text-[#111827] shadow-sm'
                       : 'text-[#6b7280]'
@@ -630,7 +631,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => onChangeBrushLayer('above')}
-                  className={`flex-1 py-1 text-[11px] font-medium rounded-md transition-colors ${
+                  className={`flex-1 min-w-0 py-1 px-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap ${
                     brushLayer === 'above'
                       ? 'bg-white text-[#111827] shadow-sm'
                       : 'text-[#6b7280]'
@@ -900,7 +901,7 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   return (
     <aside
       dir="rtl"
-      className="w-[min(340px,92vw)] lg:w-[292px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
+      className="w-[min(340px,92vw)] lg:w-[300px] shrink-0 border-l border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
     >
       <div className="h-11 px-4 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">

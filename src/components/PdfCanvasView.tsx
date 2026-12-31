@@ -190,6 +190,7 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       const moved = hasBlockMovedOrResized(block);
       const patch = renderEditedBlockPatch(baseCanvas, block, pageState.heightPt, 1.5, {
         transparentBackground: moved,
+        otherBlocks: pageState.blocks,
       });
       ctx.drawImage(
         patch.canvas,

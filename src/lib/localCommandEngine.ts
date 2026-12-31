@@ -2,6 +2,11 @@ import type { TextBlock } from '../types/pdf';
 import { containsArabic, detectDirection } from './fonts';
 import { autoCalibrateStyleToOriginal, sampleBlockPixels } from './imageForensics';
 import type { AiMemoryState } from './aiMemory';
+import {
+  buildWholePaperContext,
+  harmonizeBlocksWithWholePaper,
+  resolveFontWithWholePaper,
+} from './wholePaperContext';
 
 export interface LocalCommandResult {
   reply: string;
@@ -236,12 +241,21 @@ export function runLocalRuleEdit({
       return { applied: false, reply: 'تعذر الوصول إلى صورة الصفحة للمطابقة.' };
     }
 
-    const sampled = sampleBlockPixels(baseCanvas, target.box);
+    const metricsBox = target.originalBox ?? target.box;
+    const sampled = sampleBlockPixels(baseCanvas, metricsBox);
+    const wholePaperCtx = buildWholePaperContext(baseCanvas, pageBlocks, pageHeightPt);
+    const resolvedFont = resolveFontWithWholePaper(
+      target.text || target.originalText,
+      target.style.fontCategory,
+      sampled.isPhotoOrScan,
+      wholePaperCtx,
+    );
+
     const calibrated = autoCalibrateStyleToOriginal(
       baseCanvas,
-      target.box,
-      target.text || target.originalText,
-      target.style.fontFamily,
+      metricsBox,
+      target.originalText || target.text,
+      resolvedFont.fontFamily,
       target.style.fontWeight,
       target.style.italic,
       sampled.avgBg,
@@ -250,10 +264,28 @@ export function runLocalRuleEdit({
       sampled.isPhotoOrScan,
     );
 
+    const candidateBlock: TextBlock = {
+      ...target,
+      style: {
+        ...target.style,
+        fontFamily: resolvedFont.fontFamily,
+        fontCategory: resolvedFont.fontCategory,
+        fontSizePt: calibrated.fontSizePt,
+        fontWeight: calibrated.fontWeight,
+        letterSpacingPt: calibrated.letterSpacingPt,
+      },
+    };
+    const [harmonized] = harmonizeBlocksWithWholePaper([candidateBlock], baseCanvas, pageHeightPt, {
+      existingBlocks: pageBlocks.filter((b) => b.id !== target.id),
+      preserveExplicitAlign: false,
+    });
+
     const changes: Record<string, any> = {
-      fontSizePt: calibrated.fontSizePt,
-      fontWeight: calibrated.fontWeight,
-      letterSpacingPt: calibrated.letterSpacingPt,
+      fontFamily: harmonized.style.fontFamily,
+      fontSizePt: harmonized.style.fontSizePt,
+      fontWeight: harmonized.style.fontWeight,
+      align: harmonized.style.align,
+      letterSpacingPt: harmonized.style.letterSpacingPt,
       color: sampled.inkHex,
       opacity: sampled.inkOpacity,
       rotationDeg: Number(sampled.detectedAngleDeg.toFixed(2)),
@@ -276,7 +308,7 @@ export function runLocalRuleEdit({
       applied: true,
       targetBlockId: target.id,
       changes,
-      reply: 'تمت المطابقة المحلية عبر قياس البكسلات وحواف الأحرف ولون الحبر الأصلي (بدون AI).',
+      reply: 'تمت المطابقة المحلية من منظور الورقة الكاملة (نوع الخط، الحجم، المحاذاة، ولون الحبر بدون AI).',
     };
   }
 

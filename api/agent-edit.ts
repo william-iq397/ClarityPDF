@@ -196,6 +196,8 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       pageBlocks,
       beforeImageBase64,
       afterImageBase64,
+      fullPageImageBase64,
+      wholePaperSummary,
       learnedProfile,
       isPartialSelection,
     } = body;
@@ -238,6 +240,18 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
     const inputParts: any[] = [];
 
+    if (typeof fullPageImageBase64 === 'string' && fullPageImageBase64.length > 40) {
+      inputParts.push({
+        type: 'text',
+        text: 'IMAGE 0 = FULL PAGE OVERVIEW (the ENTIRE document page; dashed rectangle marks the active selection — use this WHOLE PAPER perspective to match font family, relative text size, weight, and left/center/right alignment with the rest of the paper!):',
+      });
+      inputParts.push({
+        type: 'image',
+        mime_type: 'image/jpeg',
+        data: fullPageImageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, ''),
+      });
+    }
+
     if (typeof beforeImageBase64 === 'string' && beforeImageBase64.length > 40) {
       inputParts.push({ type: 'text', text: 'IMAGE 1 = BEFORE (ORIGINAL unmodified PDF region):' });
       inputParts.push({
@@ -268,6 +282,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const contextSummary = JSON.stringify({
       selectedBlock: selectedBlock ?? null,
       pageBlocks: safeBlocks,
+      wholePaperSummary: wholePaperSummary && typeof wholePaperSummary === 'object' ? wholePaperSummary : null,
       isPartialSelection: Boolean(isPartialSelection),
       availableFonts: Array.from(VALID_FONT_IDS),
       userLearnedMemory: learnedProfile && typeof learnedProfile === 'object' ? learnedProfile : null,
@@ -291,18 +306,23 @@ CRITICAL HONESTY & PARTIAL-SELECTION RULE:
   * Tell the user to select that content first and write the message again (Arabic: "هذا المحتوى غير موجود ضمن العناصر المحددة في تبويب «الكل». يرجى تحديد المحتوى أولاً ثم إعادة كتابة الرسالة." / English: "This content was not found in the All tab. Please select the content first and write your message again.").
 - NEVER claim in "reply" that you modified, changed, or updated anything unless you actually output a valid existing "targetBlockId" with non-empty "changes" (or valid items in "edits[]", or revert=true).
 Your job:
-1. USE LEARNED USER MEMORY FIRST (when "userLearnedMemory" is present):
+1. WHOLE-PAPER PERSPECTIVE FOR SIZE, FONT & ALIGNMENT (CRITICAL):
+   - Always judge typography from the WHOLE PAPER (IMAGE 0 = FULL PAGE OVERVIEW + "wholePaperSummary" + peer blocks in "pageBlocks"), NEVER only from a tight zoomed box!
+   - Never make edited text smaller than surrounding document lines of the same visual tier ("wholePaperSummary.medianBodyFontSizePt" or peer lines on the same row/section). If text gets slightly longer, keep its true peer fontSizePt (the renderer expands cleanly into surrounding blank paper!).
+   - Match "fontFamily" to the document's dominant script font (e.g. "noto-naskh-arabic" / "amiri" for printed Naskh Arabic forms/receipts vs "noto-sans-arabic" / "cairo" for modern sans).
+   - Set "align" ("left" | "center" | "right") based on where the text sits inside its table cell, column, or page margins on IMAGE 0 (e.g. centered headers/cell totals MUST use "center").
+2. USE LEARNED USER MEMORY FIRST (when "userLearnedMemory" is present):
    - Follow "userLearnedMemory.scriptPreferences" for the matching script ("arabic", "digits", "latin", "mixed") as your smart starting baseline.
    - Avoid repeating mistakes listed in "userLearnedMemory.recentAiCorrections".
    - Honor "userLearnedMemory.userStylePreferences" and reference "userLearnedMemory.recentExamples".
-2. TEXT / NUMBER EDITS:
+3. TEXT / NUMBER EDITS:
    - Match the block's EXACT digit style (Arabic-Indic ٠-٩ vs Western 0-9).
    - If the user asks to change a receipt/invoice total (e.g. "غير المجموع الى 600 الف") AND both a numeric total block (e.g. "٣٧٧,١٥٠") AND a written-out Arabic words block (e.g. "فقط ثلاثمائة وسبعة وسبعون ألفاً...") exist in pageBlocks, use the "edits" array to update BOTH blocks consistently (e.g. "٦٠٠,٠٠٠" and "فقط ستمائة ألف دينار لاغير").
    - Otherwise, set "targetBlockId" and "changes" for a single block edit.
-3. VISUAL MATCHING when IMAGE 1 (BEFORE/ORIGINAL) and IMAGE 2 (AFTER/CURRENT) are provided:
-   - Compare stroke thickness (fontWeight 300-700), fontFamily, color/opacity, fontSizePt, letterSpacingPt (NEVER add spacing on joined Arabic letters), offsetXPt/offsetYPt, rotationDeg, blurPx (0-0.8), grainStrength (0-1).
-4. Return ONLY valid properties you actually want to change inside "changes". Do NOT touch unrelated fields.
-5. Keep "reply" brief, honest, and friendly (1–2 sentences). If audio was sent, put the exact transcription in "transcript".`;
+4. VISUAL MATCHING when IMAGE 0 (FULL PAGE), IMAGE 1 (BEFORE/ORIGINAL), and/or IMAGE 2 (AFTER/CURRENT) are provided:
+   - Compare stroke thickness (fontWeight 300-700), fontFamily, align, color/opacity, fontSizePt (relative to peer lines on the full paper!), letterSpacingPt (NEVER add spacing on joined Arabic letters), offsetXPt/offsetYPt, rotationDeg, blurPx (0-0.8), grainStrength (0-1).
+5. Return ONLY valid properties you actually want to change inside "changes". Do NOT touch unrelated fields.
+6. Keep "reply" brief, honest, and friendly (1–2 sentences). If audio was sent, put the exact transcription in "transcript".`;
 
     const interaction = await withTimeout(
       ai.interactions.create({

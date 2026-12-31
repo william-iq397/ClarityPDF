@@ -19,12 +19,12 @@ import {
   PanelRight,
   Paintbrush,
   Pipette,
-  Sparkles,
-  Cpu,
+  BookOpen,
 } from 'lucide-react';
-import type { BoundingBoxNorm, BrushStroke, EngineMode, PageState, TextBlock, TextStyle } from './types/pdf';
+import type { BoundingBoxNorm, BrushStroke, PageState, TextBlock, TextStyle } from './types/pdf';
+import type { LicenseStatus, RecentFileEntry, StorageInfo, UpdaterStatus } from './types/desktop';
 import {
-  analyzePageWithAI,
+  buildExportReviewItems,
   exportEditedPdf,
   extractNativeBlocks,
   getPageEditCount,
@@ -33,6 +33,7 @@ import {
   mergeScannedBlocksPreservingEdits,
   renderPageToCanvas,
   triggerPdfDownload,
+  type ExportReviewItem,
   type LoadedPdfSession,
 } from './lib/pdfEngine';
 import { ensureFontLoaded } from './lib/fonts';
@@ -47,7 +48,6 @@ import {
   type ScanEnhanceMode,
 } from './lib/documentScanner';
 import {
-  buildMemoryPromptPayload,
   clearAiMemory,
   loadAiMemory,
   recordManualEditLearning,
@@ -56,22 +56,16 @@ import {
 } from './lib/aiMemory';
 import { analyzePageLocally } from './lib/localOcrEngine';
 import { runLocalRuleEdit } from './lib/localCommandEngine';
+import { desktopBridge } from './lib/desktopBridge';
 import { UploadScreen } from './components/UploadScreen';
 import { InspectorPanel } from './components/InspectorPanel';
 import { AgentChatPanel, type AgentMessage } from './components/AgentChatPanel';
 import { PdfCanvasView, type InteractionTool } from './components/PdfCanvasView';
 import { ScanEnhanceModal } from './components/ScanEnhanceModal';
-// === [TOKEN TRACKER START] Comment out to disable token tracking ===
-import { TokenUsageMonitor } from './components/TokenUsageMonitor';
-import {
-  SHOW_TOKEN_USAGE_TRACKER,
-  type TokenRequestKind,
-  type TokenUsageEvent,
-  type TokenUsageMetrics,
-} from './lib/tokenUsage';
-// === [TOKEN TRACKER END] ===
-// === [LOCAL MODE FLAG] Set SHOW_LOCAL_MODE = false in src/lib/featureFlags.ts to hide local mode ===
-import { SHOW_LOCAL_MODE } from './lib/featureFlags';
+import { ExportReviewModal } from './components/ExportReviewModal';
+import { TutorialModal } from './components/TutorialModal';
+import { LicenseGateModal } from './components/LicenseGateModal';
+import { AdminLicensePage } from './components/AdminLicensePage';
 
 function clonePages(pages: PageState[]): PageState[] {
   return pages.map((p) => ({
@@ -143,6 +137,9 @@ export default function App() {
   const [isAnalyzingPage, setIsAnalyzingPage] = useState(false);
   const [isAnalyzingRegion, setIsAnalyzingRegion] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isPreparingReview, setIsPreparingReview] = useState(false);
+  const [exportReviewOpen, setExportReviewOpen] = useState(false);
+  const [exportReviewItems, setExportReviewItems] = useState<ExportReviewItem[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [pendingScanImage, setPendingScanImage] = useState<{
@@ -173,18 +170,20 @@ export default function App() {
   const [brushLayer, setBrushLayer] = useState<'below' | 'above'>('below');
   const [eyedropperTarget, setEyedropperTarget] = useState<'ink' | 'brush'>('ink');
 
-  // Dual-engine mode: 'ai' (Gemini cloud) vs 'local' (100% client-side libraries, $0 cost)
-  const [engineMode, setEngineMode] = useState<EngineMode>(() => {
-    if (!SHOW_LOCAL_MODE) return 'ai';
-    try {
-      return localStorage.getItem('claritypdf_engine_mode_v1') === 'local' ? 'local' : 'ai';
-    } catch {
-      return 'ai';
-    }
-  });
+  // Offline local engine progress & desktop shell state
   const [localScanProgress, setLocalScanProgress] = useState<number | null>(null);
+  const [currentPath, setCurrentPath] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/',
+  );
+  const [tutorialOpen, setTutorialOpen] = useState(false);
+  const [licenseModalOpen, setLicenseModalOpen] = useState(false);
+  const [storageInfo, setStorageInfo] = useState<StorageInfo | null>(null);
+  const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>([]);
+  const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+  const activeRecentIdRef = useRef<string | undefined>(undefined);
 
-  // Persistent AI editing memory (learns user preferences & AI->user corrections over time)
+  // Persistent local editing memory (learns user preferences over time)
   const [aiMemory, setAiMemory] = useState<AiMemoryState>(() => loadAiMemory());
   const lastAiEditRef = useRef<
     Record<string, { style: TextStyle; offsetXPt: number; offsetYPt: number }>
@@ -192,26 +191,6 @@ export default function App() {
   const lastCommittedStyleRef = useRef<
     Record<string, { style: TextStyle; offsetXPt: number; offsetYPt: number }>
   >({});
-
-  // === [TOKEN TRACKER START] Comment out to disable token tracking ===
-  const [tokenEvents, setTokenEvents] = useState<TokenUsageEvent[]>([]);
-  const recordTokenEvent = useCallback(
-    (kind: TokenRequestKind, label: string, usage?: TokenUsageMetrics) => {
-      if (!SHOW_TOKEN_USAGE_TRACKER || !usage) return;
-      setTokenEvents((prev) => [
-        ...prev.slice(-49),
-        {
-          id: `tok_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          timestamp: Date.now(),
-          kind,
-          label,
-          usage,
-        },
-      ]);
-    },
-    [],
-  );
-  // === [TOKEN TRACKER END] ===
 
   const openLeftPanel = useCallback(() => {
     setLeftOpen(true);
@@ -248,23 +227,90 @@ export default function App() {
     }, 2800);
   }, []);
 
-  const handleChangeEngineMode = useCallback(
-    (mode: EngineMode) => {
-      if (!SHOW_LOCAL_MODE && mode === 'local') return;
-      setEngineMode(mode);
-      setLocalScanProgress(null);
-      try {
-        localStorage.setItem('claritypdf_engine_mode_v1', mode);
-      } catch {
-        // Ignore storage errors
+  // Listen for SPA navigation (used for /admin route)
+  useEffect(() => {
+    const onPopState = () => setCurrentPath(window.location.pathname);
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  const navigateTo = useCallback((nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setCurrentPath(nextPath);
+  }, []);
+
+  const refreshRecentFiles = useCallback(async () => {
+    const list = await desktopBridge.listRecent();
+    setRecentFiles(list);
+  }, []);
+
+  // Load desktop storage info, recent files, license status, and subscribe to updater events
+  useEffect(() => {
+    let active = true;
+    void desktopBridge.getStorageInfo().then((info) => {
+      if (active) setStorageInfo(info);
+    });
+    void desktopBridge.listRecent().then((list) => {
+      if (active) setRecentFiles(list);
+    });
+    void desktopBridge.getLicenseStatus().then((status) => {
+      if (active) setLicenseStatus(status);
+    });
+    const unsubscribe = desktopBridge.onUpdaterStatus((status) => {
+      if (active) setUpdaterStatus(status);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const handleImportLicense = useCallback(
+    async (rawContent: string) => {
+      const result = await desktopBridge.importLicense(rawContent);
+      setLicenseStatus(result);
+      if (result.valid) {
+        setLicenseModalOpen(false);
+        showToast('تم تفعيل الترخيص الدائم بنجاح');
       }
-      showToast(
-        mode === 'local'
-          ? 'تم التبديل إلى الوضع المحلي المجاني (بدون AI)'
-          : 'تم التبديل إلى وضع الذكاء الاصطناعي (AI)',
-      );
+      return result;
     },
     [showToast],
+  );
+
+  const handleClearLicense = useCallback(async () => {
+    const result = await desktopBridge.clearLicense();
+    setLicenseStatus(result);
+    showToast('تمت إزالة ملف الترخيص');
+  }, [showToast]);
+
+  const handleCheckUpdates = useCallback(async () => {
+    setUpdaterStatus({ state: 'checking', message: 'جارٍ البحث عن تحديثات…' });
+    const status = await desktopBridge.checkForUpdates();
+    setUpdaterStatus(status);
+  }, []);
+
+  const handleDownloadUpdate = useCallback(async () => {
+    await desktopBridge.downloadUpdate();
+  }, []);
+
+  const handleInstallUpdate = useCallback(async () => {
+    await desktopBridge.installUpdate();
+  }, []);
+
+  const handleOpenClarityFolder = useCallback(async () => {
+    await desktopBridge.openClarityFolder();
+  }, []);
+
+  const handleDeleteRecent = useCallback(
+    async (id: string) => {
+      await desktopBridge.deleteRecent(id, true);
+      await refreshRecentFiles();
+      showToast('تمت إزالة الملف من القائمة الأخيرة');
+    },
+    [refreshRecentFiles, showToast],
   );
 
   const currentPage = pages[currentPageIndex] ?? null;
@@ -287,7 +333,7 @@ export default function App() {
       const sideW =
         (showThumbRail ? 104 : 0) +
         (isDesktop && leftOpen ? 300 : 0) +
-        (isDesktop && rightOpen ? 292 : 0) +
+        (isDesktop && rightOpen ? 300 : 0) +
         (isDesktop ? 72 : 24);
       const availW = window.innerWidth - sideW;
       if (availW > 180 && pageWpt > 0) {
@@ -327,7 +373,7 @@ export default function App() {
   );
 
   const handleOpenPdf = useCallback(
-    async (file: File) => {
+    async (file: File, options?: { existingRecentId?: string; skipSaveRecent?: boolean }) => {
       scanAbortRef.current?.abort();
       scanAbortRef.current = null;
       regionAbortRef.current?.abort();
@@ -382,7 +428,7 @@ export default function App() {
         const sideW =
           (showThumbRail ? 104 : 0) +
           (isDesktop && leftOpen ? 300 : 0) +
-          (isDesktop && rightOpen ? 292 : 0) +
+          (isDesktop && rightOpen ? 300 : 0) +
           (isDesktop ? 72 : 24);
         const availW = window.innerWidth - sideW;
         if (availW > 180 && first.widthPt > 0) {
@@ -391,6 +437,36 @@ export default function App() {
         }
 
         await ensurePageRendered(0, session);
+        const firstThumb = session.pageCanvases.get(0)
+          ? (() => {
+              const src = session.pageCanvases.get(0)!;
+              const tw = 160;
+              const th = Math.max(1, Math.round((src.height / Math.max(1, src.width)) * tw));
+              const c = document.createElement('canvas');
+              c.width = tw;
+              c.height = th;
+              const ctx = c.getContext('2d');
+              if (ctx) ctx.drawImage(src, 0, 0, tw, th);
+              return c.toDataURL('image/jpeg', 0.65);
+            })()
+          : undefined;
+
+        activeRecentIdRef.current = options?.existingRecentId;
+        if (!options?.skipSaveRecent) {
+          const buf = new Uint8Array(await file.arrayBuffer());
+          const saved = await desktopBridge.saveRecentFile({
+            id: options?.existingRecentId,
+            fileName: session.fileName,
+            bytes: buf,
+            pageCount: session.pageCount,
+            editedCount: 0,
+            thumbnailDataUrl: firstThumb,
+          });
+          if (saved) {
+            activeRecentIdRef.current = saved.id;
+            void refreshRecentFiles();
+          }
+        }
 
         // Quietly generate thumbnails for remaining pages (up to 12 pages)
         const thumbLimit = Math.min(session.pageCount, 12);
@@ -423,7 +499,34 @@ export default function App() {
         setIsLoadingFile(false);
       }
     },
-    [ensurePageRendered, leftOpen, rightOpen],
+    [ensurePageRendered, leftOpen, refreshRecentFiles, rightOpen],
+  );
+
+  const handleOpenRecent = useCallback(
+    async (id: string) => {
+      setIsLoadingFile(true);
+      setErrorBanner(null);
+      try {
+        const opened = await desktopBridge.openRecentFile(id);
+        if (!opened) {
+          setErrorBanner('تعذر فتح الملف من المجلد المحلي.');
+          await refreshRecentFiles();
+          return;
+        }
+        const safeBytes = new Uint8Array(opened.bytes.byteLength);
+        safeBytes.set(opened.bytes);
+        const restoredFile = new File([safeBytes.buffer], opened.entry.fileName, {
+          type: 'application/pdf',
+        });
+        await handleOpenPdf(restoredFile, { existingRecentId: opened.entry.id, skipSaveRecent: true });
+        void refreshRecentFiles();
+      } catch {
+        setErrorBanner('تعذر فتح الملف المحفوظ.');
+      } finally {
+        setIsLoadingFile(false);
+      }
+    },
+    [handleOpenPdf, refreshRecentFiles],
   );
 
   const handleSelectIncomingFile = useCallback(
@@ -541,7 +644,7 @@ export default function App() {
     scanAbortRef.current = controller;
     scanTimedOutRef.current = false;
 
-    const timeoutMs = engineMode === 'local' ? 65000 : 26000;
+    const timeoutMs = 65000;
     const timeoutId = window.setTimeout(() => {
       if (scanAbortRef.current === controller) {
         scanTimedOutRef.current = true;
@@ -561,7 +664,6 @@ export default function App() {
       }
       if (controller.signal.aborted) return;
 
-      // Try fast native extraction first; use precision AI visual scan for scans/photos or broken Arabic encoding
       let nextBlocks: TextBlock[] = [];
       let isScannedOrPhoto = false;
       let estimatedBlur = 0;
@@ -577,9 +679,8 @@ export default function App() {
       if (controller.signal.aborted) return;
 
       if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
-        // Digital PDF with clean embedded text — instant scan!
         nextBlocks = nativeRes.blocks;
-      } else if (engineMode === 'local') {
+      } else {
         const result = await analyzePageLocally(
           canvas,
           currentPageIndex,
@@ -589,22 +690,6 @@ export default function App() {
           (pct) => setLocalScanProgress(pct),
         );
         if (controller.signal.aborted) return;
-        nextBlocks = result.blocks;
-        isScannedOrPhoto = result.isScannedOrPhoto;
-        estimatedBlur = result.estimatedBlur;
-        estimatedGrain = result.estimatedGrain;
-      } else {
-        const result = await analyzePageWithAI(
-          canvas,
-          currentPageIndex,
-          currentPage.heightPt,
-          undefined,
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        // === [TOKEN TRACKER START] ===
-        recordTokenEvent('scan-page', `صفحة ${currentPageIndex + 1}`, result.tokenUsage);
-        // === [TOKEN TRACKER END] ===
         nextBlocks = result.blocks;
         isScannedOrPhoto = result.isScannedOrPhoto;
         estimatedBlur = result.estimatedBlur;
@@ -632,14 +717,12 @@ export default function App() {
         }),
       );
 
-      const usedLocalOcr = engineMode === 'local' && (nativeRes.needsVisualOcr || nativeRes.blocks.length === 0);
-      const modeSuffix = usedLocalOcr ? ' (محلياً بدون AI)' : '';
       if (mergeStats.keptCount > 0) {
         showToast(
-          `تمت إضافة ${mergeStats.addedCount} نص جديد مع الحفاظ على ${mergeStats.keptCount} تعديل${modeSuffix}`,
+          `تمت إضافة ${mergeStats.addedCount} نص جديد مع الحفاظ على ${mergeStats.keptCount} تعديل`,
         );
       } else {
-        showToast(`تم اكتشاف ${mergeStats.addedCount} نص قابل للتعديل${modeSuffix}`);
+        showToast(`تم اكتشاف ${mergeStats.addedCount} نص قابل للتعديل`);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {
@@ -657,7 +740,7 @@ export default function App() {
         setLocalScanProgress(null);
       }
     }
-  }, [currentPage, currentPageIndex, engineMode, pages, recordTokenEvent, showToast]);
+  }, [currentPage, currentPageIndex, pages, showToast]);
 
   const handleDrawRegionComplete = useCallback(
     async (box: BoundingBoxNorm) => {
@@ -675,7 +758,7 @@ export default function App() {
           regionTimedOutRef.current = true;
           controller.abort();
         }
-      }, engineMode === 'local' ? 65000 : 24000);
+      }, 65000);
 
       setTool('select');
       setIsAnalyzingRegion(true);
@@ -683,33 +766,16 @@ export default function App() {
       setErrorBanner(null);
 
       try {
-        const result =
-          engineMode === 'local'
-            ? await analyzePageLocally(
-                canvas,
-                currentPageIndex,
-                currentPage.heightPt,
-                box,
-                controller.signal,
-                (pct) => setLocalScanProgress(pct),
-              )
-            : await analyzePageWithAI(
-                canvas,
-                currentPageIndex,
-                currentPage.heightPt,
-                box,
-                controller.signal,
-              );
+        const result = await analyzePageLocally(
+          canvas,
+          currentPageIndex,
+          currentPage.heightPt,
+          box,
+          controller.signal,
+          (pct) => setLocalScanProgress(pct),
+          currentPage.blocks,
+        );
         if (controller.signal.aborted) return;
-        // === [TOKEN TRACKER START] ===
-        if (engineMode === 'ai') {
-          recordTokenEvent(
-            'scan-region',
-            `منطقة (صفحة ${currentPageIndex + 1})`,
-            (result as { tokenUsage?: TokenUsageMetrics }).tokenUsage,
-          );
-        }
-        // === [TOKEN TRACKER END] ===
         setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
         setHistoryFuture([]);
 
@@ -801,7 +867,7 @@ export default function App() {
         }
       }
     },
-    [currentPage, currentPageIndex, engineMode, pages, recordTokenEvent, showToast],
+    [currentPage, currentPageIndex, pages, showToast],
   );
 
   const handleUpdateBlock = useCallback(
@@ -991,7 +1057,7 @@ export default function App() {
     [eyedropperTarget, handleUpdateBlock, selectedBlockId, showToast],
   );
 
-  const handleDownloadPdf = useCallback(async () => {
+  const handleConfirmExportDownload = useCallback(async () => {
     const session = sessionRef.current;
     if (!session) return;
     setIsExporting(true);
@@ -1000,37 +1066,65 @@ export default function App() {
     try {
       const pdfBytes = await exportEditedPdf(session, pages);
       triggerPdfDownload(pdfBytes, session.fileName);
-      showToast('تم تنزيل ملف PDF المعدّل');
+
+      // Save updated physical copy & metadata into Documents/ClarityPDF recent files
+      const firstThumb = pages[0]?.thumbnailUrl || undefined;
+      const saved = await desktopBridge.saveRecentFile({
+        id: activeRecentIdRef.current,
+        fileName: session.fileName,
+        bytes: pdfBytes,
+        pageCount: pages.length,
+        editedCount: pages.reduce((sum, p) => sum + getPageEditCount(p), 0),
+        thumbnailDataUrl: firstThumb,
+      });
+      if (saved) {
+        activeRecentIdRef.current = saved.id;
+        void refreshRecentFiles();
+      }
+
+      setExportReviewOpen(false);
+      showToast('تم تنزيل وحفظ ملف PDF المعدّل');
     } catch (err: any) {
       setErrorBanner(err?.message || 'فشل تصدير ملف PDF المعدّل.');
     } finally {
       setIsExporting(false);
     }
-  }, [pages, showToast]);
+  }, [pages, refreshRecentFiles, showToast]);
+
+  const handleDownloadPdf = useCallback(async () => {
+    const session = sessionRef.current;
+    if (!session || isPreparingReview || isExporting) return;
+    setIsPreparingReview(true);
+    setErrorBanner(null);
+
+    try {
+      const reviewItems = await buildExportReviewItems(session, pages);
+      setExportReviewItems(reviewItems);
+      setExportReviewOpen(true);
+    } catch (err: any) {
+      setErrorBanner(err?.message || 'فشل تجهيز معاينة التعديلات قبل التنزيل.');
+    } finally {
+      setIsPreparingReview(false);
+    }
+  }, [isExporting, isPreparingReview, pages]);
 
   const sendToAgent = useCallback(
     async ({
       message,
-      audioBase64,
-      audioMimeType,
       forceCompare = false,
     }: {
       message?: string;
-      audioBase64?: string;
-      audioMimeType?: string;
       forceCompare?: boolean;
     }) => {
       if (!currentPage || isAgentBusy) return;
 
-      const isVoice = Boolean(audioBase64 && audioMimeType);
       const userMsgId = `u_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       setAgentMessages((prev) => [
         ...prev,
         {
           id: userMsgId,
           role: 'user',
-          text: isVoice ? 'جارٍ تفريغ الرسالة الصوتية…' : (message ?? '').trim(),
-          isVoice,
+          text: (message ?? '').trim(),
         },
       ]);
       const controller = new AbortController();
@@ -1041,43 +1135,21 @@ export default function App() {
           agentTimedOutRef.current = true;
           controller.abort();
         }
-      }, engineMode === 'local' ? 65000 : 24000);
+      }, 65000);
 
       setIsAgentBusy(true);
-      setAgentBusyText(
-        engineMode === 'local' ? 'جارٍ التنفيذ محلياً (بدون AI)…' : 'جارٍ المقارنة والمطابقة…',
-      );
+      setAgentBusyText('جارٍ تنفيذ التعديل…');
 
       let beforeThumb: string | undefined;
       let afterThumb: string | undefined;
 
       try {
-        if (isVoice && engineMode === 'local') {
-          setAgentMessages((prev) => [
-            ...prev,
-            {
-              id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              role: 'assistant',
-              text: 'التسجيل الصوتي يتطلب وضع الذكاء الاصطناعي (AI). في الوضع المحلي المجاني يمكنك كتابة أمرك أو استخدام المحرر اليدوي.',
-              error: true,
-            },
-          ]);
-          return;
-        }
-
-        // If user has NOT scanned the page AND has NO selected blocks in the All tab yet,
-        // auto-scan the whole page first. If they already selected content in the All tab,
-        // let the assistant look smartly inside those blocks first without overriding with a full scan.
         let activeBlocks: TextBlock[] = currentPage.blocks;
         const session = sessionRef.current;
         const hasFullPageScan = Boolean(currentPage.nativeExtracted || currentPage.aiAnalyzed);
         const isPartialSelection = !hasFullPageScan && activeBlocks.length > 0;
         if (!hasFullPageScan && activeBlocks.length === 0 && session) {
-          setAgentBusyText(
-            engineMode === 'local'
-              ? 'جارٍ المسح المحلي (Tesseract) تلقائياً…'
-              : 'جارٍ مسح الصفحة تلقائياً لتنفيذ طلبك…',
-          );
+          setAgentBusyText('جارٍ قراءة الصفحة تلقائياً…');
           let canvas = session.pageCanvases.get(currentPageIndex);
           if (!canvas) {
             const rendered = await renderPageToCanvas(session, currentPageIndex);
@@ -1101,32 +1173,16 @@ export default function App() {
 
           if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
             scannedBlocks = nativeRes.blocks;
-          } else if (engineMode === 'local') {
+          } else {
             const scanRes = await analyzePageLocally(
               canvas,
               currentPageIndex,
               currentPage.heightPt,
               undefined,
               controller.signal,
-              (pct) => setAgentBusyText(`جارٍ المسح المحلي (Tesseract)… ${pct}%`),
+              (pct) => setAgentBusyText(`جارٍ قراءة الصفحة… ${pct}%`),
             );
             if (controller.signal.aborted) return;
-            scannedBlocks = scanRes.blocks;
-            isScannedOrPhoto = scanRes.isScannedOrPhoto;
-            estimatedBlur = scanRes.estimatedBlur;
-            estimatedGrain = scanRes.estimatedGrain;
-          } else {
-            const scanRes = await analyzePageWithAI(
-              canvas,
-              currentPageIndex,
-              currentPage.heightPt,
-              undefined,
-              controller.signal,
-            );
-            if (controller.signal.aborted) return;
-            // === [TOKEN TRACKER START] ===
-            recordTokenEvent('scan-page', `مسح تلقائي (ص ${currentPageIndex + 1})`, scanRes.tokenUsage);
-            // === [TOKEN TRACKER END] ===
             scannedBlocks = scanRes.blocks;
             isScannedOrPhoto = scanRes.isScannedOrPhoto;
             estimatedBlur = scanRes.estimatedBlur;
@@ -1164,7 +1220,6 @@ export default function App() {
             }),
           );
 
-          // Reset timeout window for the edit step itself
           window.clearTimeout(timeoutId);
           timeoutId = window.setTimeout(() => {
             if (agentAbortRef.current === controller) {
@@ -1189,103 +1244,25 @@ export default function App() {
             currentPage.heightPt,
             currentPage.brushStrokes,
             currentPage.widthPt,
+            activeBlocks,
           );
           beforeThumb = crops.beforeDataUrl;
           afterThumb = crops.afterDataUrl;
         }
 
-        const compactBlocks = activeBlocks.map((b) => ({
-          id: b.id,
-          text: b.text,
-          originalText: b.originalText,
-          box: {
-            x: Number(b.box.x.toFixed(3)),
-            y: Number(b.box.y.toFixed(3)),
-            w: Number(b.box.w.toFixed(3)),
-            h: Number(b.box.h.toFixed(3)),
-          },
-          style: {
-            fontFamily: b.style.fontFamily,
-            fontSizePt: b.style.fontSizePt,
-            fontWeight: b.style.fontWeight,
-            italic: b.style.italic,
-            color: b.style.color,
-            align: b.style.align,
-            direction: b.style.direction,
-            letterSpacingPt: b.style.letterSpacingPt,
-            rotationDeg: b.style.rotationDeg,
-            opacity: b.style.opacity,
-            blurPx: b.style.blurPx,
-            grainStrength: b.style.grainStrength,
-          },
-          offsetXPt: b.offsetXPt,
-          offsetYPt: b.offsetYPt,
-          fitMode: b.fitMode,
-        }));
-
-        const selectedPayload = selectedBlock
-          ? compactBlocks.find((b) => b.id === selectedBlock.id) ?? null
-          : null;
-
-        const learnedProfile = buildMemoryPromptPayload(aiMemory, selectedBlock?.text);
-
         if (message && message.trim()) {
           setAiMemory((mem) => recordUserInstruction(mem, message, selectedBlock?.text));
         }
 
-        let data: any = {};
-
-        if (engineMode === 'local') {
-          // 100% client-side library execution — ZERO AI API calls ($0 cost)
-          data = runLocalRuleEdit({
-            message: message || '',
-            selectedBlock,
-            pageBlocks: activeBlocks,
-            baseCanvas: resolvedBaseCanvas,
-            pageHeightPt: currentPage.heightPt,
-            memory: aiMemory,
-            isPartialSelection,
-          });
-        } else {
-          const resp = await fetch('/api/agent-edit', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            signal: controller.signal,
-            body: JSON.stringify({
-              message,
-              audioBase64,
-              audioMimeType,
-              selectedBlock: selectedPayload,
-              pageBlocks: compactBlocks,
-              beforeImageBase64: beforeThumb,
-              afterImageBase64: afterThumb,
-              learnedProfile,
-              isPartialSelection,
-            }),
-          });
-
-          data = await resp.json().catch(() => ({}));
-          if (!resp.ok) {
-            throw new Error(data?.error || 'فشل طلب المساعد الذكي.');
-          }
-          // === [TOKEN TRACKER START] ===
-          recordTokenEvent(
-            isVoice ? 'voice-edit' : 'agent-edit',
-            (typeof data.transcript === 'string' && data.transcript.trim()) ||
-              (message ?? '').trim().slice(0, 32) ||
-              'تعديل بالمساعد',
-            data.tokenUsage,
-          );
-          // === [TOKEN TRACKER END] ===
-        }
-
-        if (isVoice && typeof data.transcript === 'string' && data.transcript.trim()) {
-          const transcriptText = data.transcript.trim();
-          setAiMemory((mem) => recordUserInstruction(mem, transcriptText, selectedBlock?.text));
-          setAgentMessages((prev) =>
-            prev.map((m) => (m.id === userMsgId ? { ...m, text: transcriptText } : m)),
-          );
-        }
+        const data: any = runLocalRuleEdit({
+          message: message || '',
+          selectedBlock,
+          pageBlocks: activeBlocks,
+          baseCanvas: resolvedBaseCanvas,
+          pageHeightPt: currentPage.heightPt,
+          memory: aiMemory,
+          isPartialSelection,
+        });
 
         // Normalize single or multi-block edits returned by the server
         const rawEdits: Array<{ targetBlockId: string; changes: Record<string, any> }> = Array.isArray(data.edits)
@@ -1474,7 +1451,6 @@ export default function App() {
             beforeThumb,
             afterThumb,
             appliedSummary,
-            tokenUsage: data.tokenUsage,
             error: data.applied === false && rawEdits.length === 0,
           },
         ]);
@@ -1490,25 +1466,8 @@ export default function App() {
                 error: true,
               },
             ]);
-          } else if (isVoice) {
-            setAgentMessages((prev) =>
-              prev.map((m) =>
-                m.id === userMsgId && m.text === 'جارٍ تفريغ الرسالة الصوتية…'
-                  ? { ...m, text: 'رسالة صوتية (ملغاة)' }
-                  : m,
-              ),
-            );
           }
           return;
-        }
-        if (isVoice) {
-          setAgentMessages((prev) =>
-            prev.map((m) =>
-              m.id === userMsgId && m.text === 'جارٍ تفريغ الرسالة الصوتية…'
-                ? { ...m, text: 'رسالة صوتية' }
-                : m,
-            ),
-          );
         }
         setAgentMessages((prev) => [
           ...prev,
@@ -1527,7 +1486,7 @@ export default function App() {
         }
       }
     },
-    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, engineMode, isAgentBusy, pages, recordTokenEvent, selectedBlock, selectedBlockId],
+    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId],
   );
 
   const handleCancelAgent = useCallback(() => {
@@ -1588,6 +1547,15 @@ export default function App() {
     return () => clearTimeout(t);
   }, [selectedBlockId, rightOpen]);
 
+  // Dedicated perpetual license generator route (not linked inside customer desktop UI)
+  if (currentPath === '/admin' || currentPath === '/admin/') {
+    return <AdminLicensePage onBackToApp={() => navigateTo('/')} />;
+  }
+
+  const isElectronLicenseBlocking = Boolean(
+    storageInfo?.isElectron && licenseStatus !== null && !licenseStatus.valid,
+  );
+
   if (!fileName || pages.length === 0) {
     return (
       <>
@@ -1595,8 +1563,18 @@ export default function App() {
           onSelectFile={handleSelectIncomingFile}
           isLoading={isLoadingFile}
           error={errorBanner}
-          engineMode={engineMode}
-          onChangeEngineMode={handleChangeEngineMode}
+          recentFiles={recentFiles}
+          storageInfo={storageInfo}
+          licenseStatus={licenseStatus}
+          updaterStatus={updaterStatus}
+          onOpenRecent={(id) => void handleOpenRecent(id)}
+          onDeleteRecent={(id) => void handleDeleteRecent(id)}
+          onOpenClarityFolder={() => void handleOpenClarityFolder()}
+          onOpenTutorial={() => setTutorialOpen(true)}
+          onOpenLicenseModal={() => setLicenseModalOpen(true)}
+          onCheckUpdates={() => void handleCheckUpdates()}
+          onDownloadUpdate={() => void handleDownloadUpdate()}
+          onInstallUpdate={() => void handleInstallUpdate()}
         />
         {pendingScanImage && (
           <ScanEnhanceModal
@@ -1609,6 +1587,17 @@ export default function App() {
             }
             onKeepOriginal={() => void handleKeepOriginalScan()}
             onCancel={() => !isApplyingScanEnhance && setPendingScanImage(null)}
+          />
+        )}
+        <TutorialModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} />
+        {licenseStatus && (
+          <LicenseGateModal
+            isOpen={isElectronLicenseBlocking || licenseModalOpen}
+            blocking={isElectronLicenseBlocking}
+            status={licenseStatus}
+            onImportContent={handleImportLicense}
+            onClearLicense={handleClearLicense}
+            onClose={() => setLicenseModalOpen(false)}
           />
         )}
       </>
@@ -1662,48 +1651,16 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* === [LOCAL MODE SWITCH START] Comment out this block or set SHOW_LOCAL_MODE = false to hide Local Mode === */}
-          {SHOW_LOCAL_MODE && (
-            <div
-              role="group"
-              aria-label="وضع المحرك"
-              className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
-            >
-              <button
-                type="button"
-                onClick={() => handleChangeEngineMode('ai')}
-                title="الوضع الذكي بالذكاء الاصطناعي (AI)"
-                className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
-                  engineMode === 'ai'
-                    ? 'bg-white text-[#111827] shadow-xs'
-                    : 'text-[#6b7280] hover:text-[#111827]'
-                }`}
-              >
-                <Sparkles className="w-3 h-3 text-[#2563eb]" />
-                <span className="md:hidden">AI</span>
-                <span className="hidden md:inline">ذكاء اصطناعي</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleChangeEngineMode('local')}
-                title="الوضع المحلي بالمكتبات فقط (بدون AI · تكلفة 0$)"
-                className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
-                  engineMode === 'local'
-                    ? 'bg-white text-[#047857] shadow-xs'
-                    : 'text-[#6b7280] hover:text-[#111827]'
-                }`}
-              >
-                <Cpu className="w-3 h-3 text-[#059669]" />
-                <span className="md:hidden">محلي 0$</span>
-                <span className="hidden md:inline">بدون AI (0$)</span>
-              </button>
-            </div>
-          )}
-          {/* === [LOCAL MODE SWITCH END] === */}
-
-          {/* === [TOKEN TRACKER START] Comment out this line to hide token usage UI === */}
-          <TokenUsageMonitor events={tokenEvents} onClear={() => setTokenEvents([])} />
-          {/* === [TOKEN TRACKER END] === */}
+          <button
+            type="button"
+            onClick={() => setTutorialOpen(true)}
+            title="فتح دليل الاستخدام الكامل"
+            aria-label="فتح دليل الاستخدام الكامل"
+            className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#2563eb]" />
+            <span className="hidden md:inline">الدليل</span>
+          </button>
 
           <button
             onClick={() => openInputRef.current?.click()}
@@ -1716,11 +1673,11 @@ export default function App() {
           </button>
 
           <button
-            onClick={handleDownloadPdf}
-            disabled={isExporting}
+            onClick={() => void handleDownloadPdf()}
+            disabled={isExporting || isPreparingReview}
             className="h-8 sm:h-9 px-2.5 sm:px-3.5 rounded-lg bg-[#111827] text-white text-xs font-semibold hover:bg-[#1f2937] disabled:opacity-60 flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
-            {isExporting ? (
+            {isExporting || isPreparingReview ? (
               <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
             ) : (
               <Download className="w-3.5 h-3.5" />
@@ -1736,8 +1693,8 @@ export default function App() {
           {!leftOpen && (
             <button
               onClick={openLeftPanel}
-              title={engineMode === 'local' ? 'إظهار المساعد المحلي' : 'إظهار المساعد الذكي'}
-              aria-label={engineMode === 'local' ? 'إظهار المساعد المحلي' : 'إظهار المساعد الذكي'}
+              title="إظهار المساعد السريع"
+              aria-label="إظهار المساعد السريع"
               className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <PanelLeft className="w-3.5 h-3.5" />
@@ -1764,8 +1721,6 @@ export default function App() {
                 isBusy={isAgentBusy}
                 busyText={agentBusyText}
                 hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
-                engineMode={engineMode}
-                onChangeEngineMode={handleChangeEngineMode}
                 memory={aiMemory}
                 onClearMemory={() => {
                   setAiMemory(clearAiMemory());
@@ -1773,9 +1728,6 @@ export default function App() {
                   showToast('تم مسح ذاكرة التعلّم');
                 }}
                 onSendText={(text) => void sendToAgent({ message: text })}
-                onSendVoice={(audioBase64, audioMimeType) =>
-                  void sendToAgent({ audioBase64, audioMimeType })
-                }
                 onAutoMatch={handleAutoMatch}
                 onCancelBusy={handleCancelAgent}
                 onCollapse={() => setLeftOpen(false)}
@@ -2188,14 +2140,12 @@ export default function App() {
             >
               <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
               <span className="whitespace-nowrap">
-                {engineMode === 'local'
-                  ? localScanProgress !== null
-                    ? `جارٍ المسح المحلي (بدون AI)… ${localScanProgress}%`
-                    : isAnalyzingPage
-                      ? 'جارٍ المسح المحلي (بدون AI)…'
-                      : 'جارٍ استخراج المنطقة محلياً…'
+                {localScanProgress !== null
+                  ? isAnalyzingPage
+                    ? `جارٍ قراءة الصفحة… ${localScanProgress}%`
+                    : `جارٍ استخراج المنطقة… ${localScanProgress}%`
                   : isAnalyzingPage
-                    ? 'جارٍ مسح الصفحة…'
+                    ? 'جارٍ قراءة الصفحة…'
                     : 'جارٍ استخراج المنطقة…'}
               </span>
               <button
@@ -2289,6 +2239,34 @@ export default function App() {
           }
           onKeepOriginal={() => void handleKeepOriginalScan()}
           onCancel={() => !isApplyingScanEnhance && setPendingScanImage(null)}
+        />
+      )}
+
+      <ExportReviewModal
+        isOpen={exportReviewOpen}
+        fileName={sessionRef.current?.fileName ?? 'document.pdf'}
+        items={exportReviewItems}
+        isDownloading={isExporting}
+        onConfirmDownload={() => void handleConfirmExportDownload()}
+        onClose={() => !isExporting && setExportReviewOpen(false)}
+        onJumpToItem={(pageIdx, blockId) => {
+          setCurrentPageIndex(pageIdx);
+          if (blockId) {
+            setSelectedBlockId(blockId);
+          }
+        }}
+      />
+
+      <TutorialModal isOpen={tutorialOpen} onClose={() => setTutorialOpen(false)} />
+
+      {licenseStatus && (
+        <LicenseGateModal
+          isOpen={isElectronLicenseBlocking || licenseModalOpen}
+          blocking={isElectronLicenseBlocking}
+          status={licenseStatus}
+          onImportContent={handleImportLicense}
+          onClearLicense={handleClearLicense}
+          onClose={() => setLicenseModalOpen(false)}
         />
       )}
     </div>

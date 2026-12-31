@@ -131,12 +131,12 @@ export function isPureArabicDigits(text: string): boolean {
 }
 
 export function detectDirection(text: string): TextDirection {
-  const arabicMatches = text.match(/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/g);
-  const latinMatches = text.match(/[A-Za-z]/g);
-  const arabicCount = arabicMatches ? arabicMatches.length : 0;
-  const latinCount = latinMatches ? latinMatches.length : 0;
-  if (arabicCount > 0 && arabicCount >= latinCount) {
-    return 'rtl';
+  // Follow Unicode Bidi first-strong-letter paragraph direction:
+  // Prevents mixed lines like "اسم الشركة : Al-Basra Trading Co." from flipping LTR when typing English letters,
+  // and keeps pure numeric/date/hyphen tokens (e.g. "2026-12-01", "٢٠٢٦-١٢-٠١", "31010055") cleanly LTR.
+  for (const ch of text) {
+    if (ARABIC_LETTERS_REGEX.test(ch)) return 'rtl';
+    if (/[A-Za-z]/.test(ch)) return 'ltr';
   }
   return 'ltr';
 }
