@@ -66,6 +66,7 @@ import { ExportReviewModal } from './components/ExportReviewModal';
 import { TutorialModal } from './components/TutorialModal';
 import { LicenseGateModal } from './components/LicenseGateModal';
 import { AdminLicensePage } from './components/AdminLicensePage';
+import { UpdateModal } from './components/UpdateModal';
 
 function clonePages(pages: PageState[]): PageState[] {
   return pages.map((p) => ({
@@ -181,6 +182,7 @@ export default function App() {
   const [recentFiles, setRecentFiles] = useState<RecentFileEntry[]>([]);
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatus | null>(null);
   const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
+  const [updatePopupDismissed, setUpdatePopupDismissed] = useState(false);
   const activeRecentIdRef = useRef<string | undefined>(undefined);
 
   // Persistent local editing memory (learns user preferences over time)
@@ -259,7 +261,12 @@ export default function App() {
       if (active) setLicenseStatus(status);
     });
     const unsubscribe = desktopBridge.onUpdaterStatus((status) => {
-      if (active) setUpdaterStatus(status);
+      if (!active) return;
+      setUpdaterStatus(status);
+      // Re-open popup cleanly when a new update becomes available or finishes downloading
+      if (status.state === 'available' || status.state === 'downloaded') {
+        setUpdatePopupDismissed(false);
+      }
     });
     return () => {
       active = false;
@@ -1600,6 +1607,13 @@ export default function App() {
             onClose={() => setLicenseModalOpen(false)}
           />
         )}
+        <UpdateModal
+          status={updaterStatus}
+          dismissed={updatePopupDismissed}
+          onDownload={() => void handleDownloadUpdate()}
+          onInstallAndRestart={() => void handleInstallUpdate()}
+          onDismiss={() => setUpdatePopupDismissed(true)}
+        />
       </>
     );
   }
@@ -2274,6 +2288,14 @@ export default function App() {
           onClose={() => setLicenseModalOpen(false)}
         />
       )}
+
+      <UpdateModal
+        status={updaterStatus}
+        dismissed={updatePopupDismissed}
+        onDownload={() => void handleDownloadUpdate()}
+        onInstallAndRestart={() => void handleInstallUpdate()}
+        onDismiss={() => setUpdatePopupDismissed(true)}
+      />
     </div>
   );
 }

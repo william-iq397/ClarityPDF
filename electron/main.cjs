@@ -84,17 +84,23 @@ function sendUpdaterStatus(payload) {
   }
 }
 
+let isManualUpdateCheck = false;
+let updateCheckTimer = null;
+
 function setupAutoUpdater() {
   if (!autoUpdater || isDev) return;
 
-  autoUpdater.autoDownload = false;
+  autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
 
   autoUpdater.on('checking-for-update', () => {
-    sendUpdaterStatus({ state: 'checking', message: 'جارٍ البحث عن تحديثات…' });
+    if (isManualUpdateCheck) {
+      sendUpdaterStatus({ state: 'checking', message: 'جارٍ البحث عن تحديثات…' });
+    }
   });
 
   autoUpdater.on('update-available', (info) => {
+    isManualUpdateCheck = false;
     sendUpdaterStatus({
       state: 'available',
       version: info?.version || '',
@@ -103,11 +109,14 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('update-not-available', () => {
-    sendUpdaterStatus({
-      state: 'up-to-date',
-      version: app.getVersion(),
-      message: `أنت تستخدم أحدث إصدار (${app.getVersion()}).`,
-    });
+    if (isManualUpdateCheck) {
+      isManualUpdateCheck = false;
+      sendUpdaterStatus({
+        state: 'up-to-date',
+        version: app.getVersion(),
+        message: `أنت تستخدم أحدث إصدار (${app.getVersion()}).`,
+      });
+    }
   });
 
   autoUpdater.on('download-progress', (progress) => {
@@ -119,19 +128,37 @@ function setupAutoUpdater() {
   });
 
   autoUpdater.on('update-downloaded', (info) => {
+    isManualUpdateCheck = false;
     sendUpdaterStatus({
       state: 'downloaded',
       version: info?.version || '',
-      message: `اكتمل تنزيل الإصدار (${info?.version || ''}). أعد التشغيل للتثبيت.`,
+      message: `اكتمل تنزيل الإصدار (${info?.version || ''}).`,
     });
   });
 
   autoUpdater.on('error', () => {
-    sendUpdaterStatus({
-      state: 'error',
-      message: 'تعذر التحقق من التحديثات حالياً. تأكد من الاتصال بالإنترنت.',
-    });
+    if (isManualUpdateCheck) {
+      isManualUpdateCheck = false;
+      sendUpdaterStatus({
+        state: 'error',
+        message: 'تعذر الوصول إلى خادم التحديثات حالياً.',
+      });
+    }
   });
+}
+
+function scheduleAutoUpdateChecks() {
+  if (!autoUpdater || isDev) return;
+  const runSilentCheck = () => {
+    isManualUpdateCheck = false;
+    void autoUpdater.checkForUpdates().catch(() => {
+      // Silent background check — never disturb user if offline or unconfigured
+    });
+  };
+  // Check shortly after launch, then every 4 hours
+  setTimeout(runSilentCheck, 3500);
+  if (updateCheckTimer) clearInterval(updateCheckTimer);
+  updateCheckTimer = setInterval(runSilentCheck, 4 * 60 * 60 * 1000);
 }
 
 function getCurrentLicenseStatus() {
@@ -336,9 +363,11 @@ function registerIpcHandlers() {
       return status;
     }
     try {
+      isManualUpdateCheck = true;
       await autoUpdater.checkForUpdates();
       return { state: 'checking', version: app.getVersion(), message: 'جارٍ البحث عن تحديثات…' };
     } catch {
+      isManualUpdateCheck = false;
       const status = {
         state: 'error',
         version: app.getVersion(),
@@ -357,7 +386,8 @@ function registerIpcHandlers() {
 
   ipcMain.handle('updater:install', () => {
     if (isDev || !autoUpdater) return false;
-    autoUpdater.quitAndInstall();
+    // isSilent=false (standard install), isForceRunAfter=true (reopen ClarityPDF automatically)
+    autoUpdater.quitAndInstall(false, true);
     return true;
   });
 }
@@ -395,6 +425,10 @@ function createWindow() {
     void mainWindow.loadFile(path.resolve(__dirname, '../dist/index.html'));
   }
 
+  mainWindow.webContents.once('did-finish-load', () => {
+    scheduleAutoUpdateChecks();
+  });
+
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
@@ -411,6 +445,13 @@ app.whenReady().then(() => {
       createWindow();
     }
   });
+});
+
+app.on('before-quit', () => {
+  if (updateCheckTimer) {
+    clearInterval(updateCheckTimer);
+    updateCheckTimer = null;
+  }
 });
 
 app.on('window-all-closed', () => {
