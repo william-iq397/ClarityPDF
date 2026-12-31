@@ -1,15 +1,23 @@
 import React, { useRef, useState } from 'react';
-import { FileUp, FileText, AlertCircle } from 'lucide-react';
-
+import { FileUp, FileText, AlertCircle, Sparkles, Cpu } from 'lucide-react';
+import type { EngineMode } from '../types/pdf';
 import { isSupportedDocumentFile } from '../lib/documentScanner';
 
 interface UploadScreenProps {
   onSelectFile: (file: File) => void;
   isLoading: boolean;
   error: string | null;
+  engineMode: EngineMode;
+  onChangeEngineMode: (mode: EngineMode) => void;
 }
 
-export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoading, error }) => {
+export const UploadScreen: React.FC<UploadScreenProps> = ({
+  onSelectFile,
+  isLoading,
+  error,
+  engineMode,
+  onChangeEngineMode,
+}) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -35,11 +43,45 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
 
   return (
     <div dir="rtl" className="min-h-[100dvh] flex flex-col bg-[#f4f5f7] text-[#111827]">
-      <header className="h-12 sm:h-14 px-4 sm:px-6 flex items-center justify-between gap-3 border-b border-[#e2e5ea] bg-white">
+      <header className="h-12 sm:h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 border-b border-[#e2e5ea] bg-white">
         <span dir="ltr" className="text-[16px] sm:text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
           ClarityPDF
         </span>
-        <span className="text-[11px] sm:text-xs text-[#6b7280] truncate">
+
+        <div
+          role="group"
+          aria-label="وضع المحرك"
+          className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => onChangeEngineMode('ai')}
+            className={`h-7 sm:h-8 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+              engineMode === 'ai'
+                ? 'bg-white text-[#111827] shadow-xs'
+                : 'text-[#6b7280] hover:text-[#111827]'
+            }`}
+          >
+            <Sparkles className="w-3 h-3 text-[#2563eb]" />
+            <span className="sm:hidden">AI</span>
+            <span className="hidden sm:inline">ذكاء اصطناعي (AI)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeEngineMode('local')}
+            className={`h-7 sm:h-8 px-2 sm:px-3 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+              engineMode === 'local'
+                ? 'bg-white text-[#047857] shadow-xs'
+                : 'text-[#6b7280] hover:text-[#111827]'
+            }`}
+          >
+            <Cpu className="w-3 h-3 text-[#059669]" />
+            <span className="sm:hidden">محلي 0$</span>
+            <span className="hidden sm:inline">بدون AI (مكتبات · 0$)</span>
+          </button>
+        </div>
+
+        <span className="hidden md:inline text-xs text-[#6b7280] truncate">
           محرر النصوص وتنسيق ملفات PDF
         </span>
       </header>
@@ -121,12 +163,16 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({ onSelectFile, isLoad
             </div>
           )}
 
-          <div className="mt-8 flex items-center justify-center gap-3 text-xs text-[#6b7280] flex-wrap">
+          <div className="mt-6 flex items-center justify-center gap-3 text-xs text-[#6b7280] flex-wrap">
             <span>تحويل الصور تلقائياً</span>
             <span aria-hidden="true">·</span>
             <span>العربية والإنجليزية</span>
             <span aria-hidden="true">·</span>
-            <span>مطابقة دقيقة للتنسيق</span>
+            <span>
+              {engineMode === 'local'
+                ? 'وضع المكتبات المحلي (مجاني 100%)'
+                : 'مطابقة ذكية بالذكاء الاصطناعي'}
+            </span>
           </div>
         </div>
       </main>

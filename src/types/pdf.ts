@@ -10,6 +10,7 @@ export type FontCategory =
 export type TextDirection = 'ltr' | 'rtl';
 export type TextAlign = 'left' | 'center' | 'right';
 export type BlockSource = 'native' | 'ai' | 'manual';
+export type EngineMode = 'ai' | 'local';
 
 export interface TextStyle {
   fontFamily: string;
@@ -49,6 +50,7 @@ export interface TextBlock {
   originalText: string;
   text: string;
   box: BoundingBoxNorm;
+  originalBox?: BoundingBoxNorm;
   // Optional pixel offset nudges in PDF points (user fine-tuning)
   offsetXPt: number;
   offsetYPt: number;

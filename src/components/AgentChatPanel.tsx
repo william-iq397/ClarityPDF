@@ -8,8 +8,10 @@ import {
   X,
   Brain,
   Trash2,
+  Sparkles,
+  Cpu,
 } from 'lucide-react';
-import type { TextBlock } from '../types/pdf';
+import type { EngineMode, TextBlock } from '../types/pdf';
 import { isBlockModified } from '../lib/pdfEngine';
 import {
   getScriptLabelAr,
@@ -35,6 +37,8 @@ interface AgentChatPanelProps {
   isBusy: boolean;
   busyText?: string;
   hasScannedBlocks: boolean;
+  engineMode: EngineMode;
+  onChangeEngineMode: (mode: EngineMode) => void;
   memory: AiMemoryState;
   onClearMemory: () => void;
   onSendText: (text: string) => void;
@@ -56,6 +60,8 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
   isBusy,
   busyText,
   hasScannedBlocks,
+  engineMode,
+  onChangeEngineMode,
   memory,
   onClearMemory,
   onSendText,
@@ -198,15 +204,28 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
       className="w-[min(340px,92vw)] lg:w-[300px] shrink-0 border-r border-[#e2e5ea] bg-white flex flex-col h-full overflow-hidden shadow-2xl lg:shadow-none"
     >
       {/* Header */}
-      <div className="h-11 px-3.5 border-b border-[#e2e5ea] flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
-          <span className="text-xs font-semibold text-[#111827] whitespace-nowrap">
-            المساعد الذكي
+      <div className="h-11 px-3 border-b border-[#e2e5ea] flex items-center justify-between gap-1.5 shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-xs font-semibold text-[#111827] whitespace-nowrap truncate">
+            {engineMode === 'local' ? 'المساعد المحلي' : 'المساعد الذكي'}
           </span>
           <button
             type="button"
+            onClick={() => onChangeEngineMode(engineMode === 'ai' ? 'local' : 'ai')}
+            title="التبديل بين الذكاء الاصطناعي والوضع المحلي المجاني (بدون AI)"
+            className={`h-6 px-1.5 rounded-md border text-[10px] font-semibold flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+              engineMode === 'local'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100'
+                : 'bg-[#eef2ff] border-[#c7d2fe] text-[#2563eb] hover:bg-[#e0e7ff]'
+            }`}
+          >
+            {engineMode === 'local' ? <Cpu className="w-3 h-3" /> : <Sparkles className="w-3 h-3" />}
+            <span>{engineMode === 'local' ? '0$ محلي' : 'AI'}</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowMemory((v) => !v)}
-            title="عرض ما تعلّمه المساعد من تعديلاتك السابقة"
+            title="عرض ما تعلّمه النظام من تعديلاتك السابقة"
             className={`h-6 px-1.5 rounded-md border text-[10px] font-medium flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
               showMemory
                 ? 'bg-[#eef2ff] border-[#2563eb] text-[#2563eb]'
@@ -220,7 +239,7 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
         <button
           onClick={onCollapse}
           title="إخفاء لوحة المساعد"
-          className="p-1.5 rounded-md text-[#6b7280] hover:text-[#111827] hover:bg-[#f3f4f6] transition-colors"
+          className="p-1.5 rounded-md text-[#6b7280] hover:text-[#111827] hover:bg-[#f3f4f6] transition-colors shrink-0"
         >
           <PanelLeftClose className="w-4 h-4" />
         </button>
@@ -333,9 +352,13 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
           </div>
         ) : (
           <p className="text-[11px] text-[#6b7280] leading-snug">
-            {hasScannedBlocks
-              ? 'اختر أي نص، أو اطلب التعديل كتابياً أو صوتياً بالعربية أو الإنجليزية.'
-              : 'اكتب طلبك مباشرةً وسيمسح المساعد الصفحة تلقائياً لتنفيذ التعديل.'}
+            {engineMode === 'local'
+              ? hasScannedBlocks
+                ? 'وضع المكتبات المجاني (بدون AI): اكتب أمرك النصي أو عدّل مباشرة من اللوحة.'
+                : 'وضع المكتبات المجاني: اكتب طلبك وسيمسح الصفحة محلياً تلقائياً ثم ينفّذ تعديلك.'
+              : hasScannedBlocks
+                ? 'اختر أي نص، أو اطلب التعديل كتابياً أو صوتياً بالعربية أو الإنجليزية.'
+                : 'اكتب طلبك مباشرةً وسيمسح المساعد الصفحة تلقائياً ثم ينفّذ التعديل فوراً.'}
           </p>
         )}
       </div>
@@ -345,14 +368,23 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
         {messages.length === 0 ? (
           <div className="py-4 space-y-3">
             <p className="text-xs text-[#6b7280] leading-relaxed">
-              اطلب تعديل النص أو مقارنة التعديل بالأصل بصرياً لمطابقة سُمك الخط ولون الحبر والتباعد وزاوية الميل بدقة.
+              {engineMode === 'local'
+                ? 'يعمل هذا الوضع بالمكتبات المفتوحة فقط (Tesseract OCR + تحليل البكسلات المحلي + PDF-lib) بتكلفة 0$ بدون أي اتصال بـ AI.'
+                : 'اطلب تعديل النص أو مقارنة التعديل بالأصل بصرياً لمطابقة سُمك الخط ولون الحبر والتباعد وزاوية الميل بدقة.'}
             </p>
             <div className="space-y-1.5">
-              {[
-                'طابق التعديل مع الأصل تماماً',
-                'اجعل الأرقام أنحف وأغمق قليلاً',
-                'غيّر السنة إلى ٢٠٢٦ وطابق الخط الأصلي',
-              ].map((prompt) => (
+              {(engineMode === 'local'
+                ? [
+                    'طابق التعديل مع الأصل',
+                    'أنحف قليلاً وأغمق',
+                    'غيّر المجموع إلى 600 الف',
+                  ]
+                : [
+                    'طابق التعديل مع الأصل تماماً',
+                    'اجعل الأرقام أنحف وأغمق قليلاً',
+                    'غيّر السنة إلى ٢٠٢٦ وطابق الخط الأصلي',
+                  ]
+              ).map((prompt) => (
                 <button
                   key={prompt}
                   dir="auto"
@@ -482,17 +514,23 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
                   submitText();
                 }
               }}
-              placeholder="اكتب طلبك أو أرسل رسالة صوتية…"
+              placeholder={
+                engineMode === 'local'
+                  ? 'اكتب أمراً محلياً (مثال: غيّر 2024 إلى 2026)…'
+                  : 'اكتب طلبك أو أرسل رسالة صوتية…'
+              }
               className="flex-1 min-h-[40px] sm:min-h-[38px] max-h-28 resize-none rounded-lg border border-[#d1d5db] bg-[#f9fafb] px-3 py-2 text-base sm:text-xs text-[#111827] placeholder:text-[#9ca3af] focus:bg-white focus:border-[#2563eb] focus:outline-none"
             />
-            <button
-              onClick={() => void handleStartRecording()}
-              disabled={isBusy}
-              title="تسجيل رسالة صوتية (بالعربية أو الإنجليزية)"
-              className="w-[40px] h-[40px] sm:w-[38px] sm:h-[38px] rounded-lg border border-[#d1d5db] bg-white text-[#374151] hover:bg-[#f3f4f6] flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors"
-            >
-              <Mic className="w-4 h-4" />
-            </button>
+            {engineMode === 'ai' && (
+              <button
+                onClick={() => void handleStartRecording()}
+                disabled={isBusy}
+                title="تسجيل رسالة صوتية (بالعربية أو الإنجليزية)"
+                className="w-[40px] h-[40px] sm:w-[38px] sm:h-[38px] rounded-lg border border-[#d1d5db] bg-white text-[#374151] hover:bg-[#f3f4f6] flex items-center justify-center shrink-0 disabled:opacity-45 transition-colors"
+              >
+                <Mic className="w-4 h-4" />
+              </button>
+            )}
             <button
               onClick={submitText}
               disabled={isBusy || !input.trim()}

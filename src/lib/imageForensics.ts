@@ -910,7 +910,61 @@ export interface RenderedPatch {
 }
 
 /**
- * Renders a single edited text block into a seamless patch canvas that clones:
+ * Erases ONLY the original text at `block.originalBox ?? block.box` using real paper-texture inpainting.
+ * Used when the user drags/moves a block so the old spot is wiped cleanly before drawing at the new box.
+ */
+export function renderOriginalBoxErasePatch(
+  pageCanvas: HTMLCanvasElement,
+  block: TextBlock,
+  pageHeightPt: number,
+): RenderedPatch | null {
+  if (!block.eraseBackground) return null;
+  const originBox = block.originalBox ?? block.box;
+  const cw = pageCanvas.width;
+  const ch = pageCanvas.height;
+  const ptToBasePx = ch / pageHeightPt;
+
+  const baseW = Math.max(8, originBox.w * cw);
+  const baseH = Math.max(8, originBox.h * ch);
+  const metrics = sampleBlockPixels(pageCanvas, originBox, block.bgColorHint);
+  const pad = block.erasePad ?? { top: 0, right: 0, bottom: 0, left: 0 };
+  const padLeftPx = Math.max(0, pad.left * ptToBasePx);
+  const padRightPx = Math.max(0, pad.right * ptToBasePx);
+  const padTopPx = Math.max(0, pad.top * ptToBasePx);
+  const padBottomPx = Math.max(0, pad.bottom * ptToBasePx);
+
+  const effectiveAngle =
+    block.userRotated || Math.abs(block.style.rotationDeg) > 0.25
+      ? block.style.rotationDeg
+      : metrics.detectedAngleDeg;
+
+  const patchLeftBase = clamp(originBox.x * cw - padLeftPx, 0, cw - 6);
+  const patchTopBase = clamp(originBox.y * ch - padTopPx, 0, ch - 6);
+  const patchWBase = clamp(baseW + padLeftPx + padRightPx, 8, cw - patchLeftBase);
+  const patchHBase = clamp(baseH + padTopPx + padBottomPx, 8, ch - patchTopBase);
+
+  const erased = inpaintInkWithRealPaperTexture(
+    pageCanvas,
+    patchLeftBase,
+    patchTopBase,
+    patchWBase,
+    patchHBase,
+    metrics,
+    effectiveAngle,
+    { top: padTopPx, right: padRightPx, bottom: padBottomPx, left: padLeftPx },
+  );
+
+  return {
+    canvas: erased,
+    normX: patchLeftBase / cw,
+    normY: patchTopBase / ch,
+    normW: patchWBase / cw,
+    normH: patchHBase / ch,
+  };
+}
+
+/**
+ * Renders a single edited or moved text block into a seamless patch canvas that clones:
  * - Real untouched paper texture via ink-mask inpainting (zero rectangular seam!)
  * - Exact de-skewed rotation angle of the original line
  * - Exact physical pixel glyph height of the original text
@@ -921,9 +975,12 @@ export function renderEditedBlockPatch(
   block: TextBlock,
   pageHeightPt: number,
   dpiScale = 2.0,
+  options?: { transparentBackground?: boolean },
 ): RenderedPatch {
   const cw = pageCanvas.width;
   const ch = pageCanvas.height;
+  const transparentBg = Boolean(options?.transparentBackground);
+  const metricsBox = block.originalBox ?? block.box;
 
   const baseW = Math.max(8, block.box.w * cw);
   const baseH = Math.max(8, block.box.h * ch);
@@ -932,14 +989,14 @@ export function renderEditedBlockPatch(
   const offsetXPx = block.offsetXPt * ptToBasePx;
   const offsetYPx = block.offsetYPt * ptToBasePx;
 
-  const metrics = sampleBlockPixels(pageCanvas, block.box, block.bgColorHint);
+  const metrics = sampleBlockPixels(pageCanvas, metricsBox, block.bgColorHint);
 
   // Strict user-controlled cut margins outside the selected box (default 0 on every side)
   const pad = block.erasePad ?? { top: 0, right: 0, bottom: 0, left: 0 };
-  const padLeftPx = Math.max(0, pad.left * ptToBasePx);
-  const padRightPx = Math.max(0, pad.right * ptToBasePx);
-  const padTopPx = Math.max(0, pad.top * ptToBasePx);
-  const padBottomPx = Math.max(0, pad.bottom * ptToBasePx);
+  const padLeftPx = transparentBg ? Math.max(6, Math.abs(offsetXPx) + 4) : Math.max(0, pad.left * ptToBasePx);
+  const padRightPx = transparentBg ? Math.max(6, Math.abs(offsetXPx) + 4) : Math.max(0, pad.right * ptToBasePx);
+  const padTopPx = transparentBg ? Math.max(6, Math.abs(offsetYPx) + 4) : Math.max(0, pad.top * ptToBasePx);
+  const padBottomPx = transparentBg ? Math.max(6, Math.abs(offsetYPx) + 4) : Math.max(0, pad.bottom * ptToBasePx);
 
   const effectiveAngle =
     block.userRotated || Math.abs(block.style.rotationDeg) > 0.25
@@ -963,37 +1020,6 @@ export function renderEditedBlockPatch(
     ch - patchTopBase,
   );
 
-  // 1. REAL-PAPER-TEXTURE INPAINTING at native canvas resolution using exact user cut margins
-  let bgBaseCanvas: HTMLCanvasElement;
-  if (block.eraseBackground) {
-    bgBaseCanvas = inpaintInkWithRealPaperTexture(
-      pageCanvas,
-      patchLeftBase,
-      patchTopBase,
-      patchWBase,
-      patchHBase,
-      metrics,
-      effectiveAngle,
-      { top: padTopPx, right: padRightPx, bottom: padBottomPx, left: padLeftPx },
-    );
-  } else {
-    bgBaseCanvas = document.createElement('canvas');
-    bgBaseCanvas.width = Math.max(2, Math.ceil(patchWBase));
-    bgBaseCanvas.height = Math.max(2, Math.ceil(patchHBase));
-    const bctx = bgBaseCanvas.getContext('2d')!;
-    bctx.drawImage(
-      pageCanvas,
-      patchLeftBase,
-      patchTopBase,
-      patchWBase,
-      patchHBase,
-      0,
-      0,
-      bgBaseCanvas.width,
-      bgBaseCanvas.height,
-    );
-  }
-
   // On scanned/photographed PDFs, render the text at 1.0x NATIVE pixel pitch so edges match
   // the real camera/JPEG softness of adjacent unedited lines (no "brand new vector" contrast!).
   // For native digital PDFs, stay razor sharp even on tinted table cells!
@@ -1006,7 +1032,40 @@ export function renderEditedBlockPatch(
   outCanvas.width = outW;
   outCanvas.height = outH;
   const ctx = outCanvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.drawImage(bgBaseCanvas, 0, 0, outW, outH);
+
+  if (!transparentBg) {
+    // 1. REAL-PAPER-TEXTURE INPAINTING at native canvas resolution using exact user cut margins
+    let bgBaseCanvas: HTMLCanvasElement;
+    if (block.eraseBackground) {
+      bgBaseCanvas = inpaintInkWithRealPaperTexture(
+        pageCanvas,
+        patchLeftBase,
+        patchTopBase,
+        patchWBase,
+        patchHBase,
+        metrics,
+        effectiveAngle,
+        { top: padTopPx, right: padRightPx, bottom: padBottomPx, left: padLeftPx },
+      );
+    } else {
+      bgBaseCanvas = document.createElement('canvas');
+      bgBaseCanvas.width = Math.max(2, Math.ceil(patchWBase));
+      bgBaseCanvas.height = Math.max(2, Math.ceil(patchHBase));
+      const bctx = bgBaseCanvas.getContext('2d')!;
+      bctx.drawImage(
+        pageCanvas,
+        patchLeftBase,
+        patchTopBase,
+        patchWBase,
+        patchHBase,
+        0,
+        0,
+        bgBaseCanvas.width,
+        bgBaseCanvas.height,
+      );
+    }
+    ctx.drawImage(bgBaseCanvas, 0, 0, outW, outH);
+  }
 
   // Measure line widths for smart slot fit
   const measureCtx = document.createElement('canvas').getContext('2d')!;

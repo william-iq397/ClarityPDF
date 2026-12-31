@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { BoundingBoxNorm, BrushStroke, PageState, TextBlock } from '../types/pdf';
-import { renderBrushStrokesToCanvas, renderEditedBlockPatch } from '../lib/imageForensics';
-import { isBlockModified } from '../lib/pdfEngine';
+import { renderBrushStrokesToCanvas, renderEditedBlockPatch, renderOriginalBoxErasePatch } from '../lib/imageForensics';
+import { hasBlockMovedOrResized, isBlockModified } from '../lib/pdfEngine';
+import { computeSmartAlignment, type AlignmentGuideLine } from '../lib/alignmentGuides';
 
 export type InteractionTool = 'select' | 'draw-ocr' | 'eyedropper' | 'brush';
 
@@ -28,6 +29,7 @@ interface PdfCanvasViewProps {
   baseCanvas: HTMLCanvasElement | null;
   zoom: number;
   selectedBlockId: string | null;
+  externalHoveredBlockId?: string | null;
   tool: InteractionTool;
   compareOriginal: boolean;
   isAnalyzingRegion: boolean;
@@ -81,6 +83,7 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   baseCanvas,
   zoom,
   selectedBlockId,
+  externalHoveredBlockId = null,
   tool,
   compareOriginal,
   isAnalyzingRegion,
@@ -96,17 +99,22 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   onDrawRegionComplete,
   onSampleColor,
 }) => {
+  const scrollWrapRef = useRef<HTMLDivElement>(null);
   const displayCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
+  const hoverHighlightRef = useRef<HTMLDivElement>(null);
   const activeTransformRef = useRef<ActiveTransform | null>(null);
   const onUpdateBlockRef = useRef(onUpdateBlock);
   const onTransformEndRef = useRef(onTransformEnd);
+  const pageStateRef = useRef(pageState);
   const brushPointsRef = useRef<Array<{ x: number; y: number }>>([]);
 
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(null);
   const [activeAngleReadout, setActiveAngleReadout] = useState<number | null>(null);
+  const [activeGuides, setActiveGuides] = useState<AlignmentGuideLine[]>([]);
+  const [alignedTargetIds, setAlignedTargetIds] = useState<string[]>([]);
   const [liveBrushPoints, setLiveBrushPoints] = useState<Array<{ x: number; y: number }> | null>(null);
   const [brushCursor, setBrushCursor] = useState<{ x: number; y: number } | null>(null);
 
@@ -117,6 +125,28 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
   useEffect(() => {
     onTransformEndRef.current = onTransformEnd;
   }, [onTransformEnd]);
+
+  useEffect(() => {
+    pageStateRef.current = pageState;
+  }, [pageState]);
+
+  // Smoothly bring sidebar-hovered block into view ONLY if it is outside the visible viewport
+  useEffect(() => {
+    if (!externalHoveredBlockId) return;
+    const container = scrollWrapRef.current;
+    const el = hoverHighlightRef.current;
+    if (!container || !el) return;
+    const cRect = container.getBoundingClientRect();
+    const eRect = el.getBoundingClientRect();
+    const outOfView =
+      eRect.top < cRect.top + 16 ||
+      eRect.bottom > cRect.bottom - 16 ||
+      eRect.left < cRect.left + 16 ||
+      eRect.right > cRect.right - 16;
+    if (outOfView) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' });
+    }
+  }, [externalHoveredBlockId]);
 
   // Paint the live composited PDF canvas:
   // Original rendered page pixels + ONLY the edited blocks' seamless matched patches
@@ -139,10 +169,28 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
     // 1. Background brush strokes drawn underneath edited text
     renderBrushStrokesToCanvas(ctx, pageState.brushStrokes, out.width, out.height, pageState.widthPt, 'below');
 
-    // 2. Edited text patches
-    for (const block of pageState.blocks) {
-      if (!isBlockModified(block)) continue;
-      const patch = renderEditedBlockPatch(baseCanvas, block, pageState.heightPt, 1.5);
+    // 2a. First erase original positions for any blocks that were moved or resized
+    const modifiedBlocks = pageState.blocks.filter(isBlockModified);
+    for (const block of modifiedBlocks) {
+      if (!hasBlockMovedOrResized(block) || !block.eraseBackground) continue;
+      const erasePatch = renderOriginalBoxErasePatch(baseCanvas, block, pageState.heightPt);
+      if (erasePatch) {
+        ctx.drawImage(
+          erasePatch.canvas,
+          erasePatch.normX * out.width,
+          erasePatch.normY * out.height,
+          erasePatch.normW * out.width,
+          erasePatch.normH * out.height,
+        );
+      }
+    }
+
+    // 2b. Edited or moved text patches
+    for (const block of modifiedBlocks) {
+      const moved = hasBlockMovedOrResized(block);
+      const patch = renderEditedBlockPatch(baseCanvas, block, pageState.heightPt, 1.5, {
+        transparentBackground: moved,
+      });
       ctx.drawImage(
         patch.canvas,
         patch.normX * out.width,
@@ -168,8 +216,33 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       if (tr.kind === 'move') {
         if (!tr.didChange && Math.hypot(dx, dy) < 3) return;
         tr.didChange = true;
-        const nx = clamp(tr.startBox.x + dx / tr.overlayW, 0, 1 - tr.startBox.w);
-        const ny = clamp(tr.startBox.y + dy / tr.overlayH, 0, 1 - tr.startBox.h);
+        const rawNx = clamp(tr.startBox.x + dx / tr.overlayW, 0, 1 - tr.startBox.w);
+        const rawNy = clamp(tr.startBox.y + dy / tr.overlayH, 0, 1 - tr.startBox.h);
+
+        const ps = pageStateRef.current;
+        const dragged = ps.blocks.find((b) => b.id === tr.blockId);
+        let nx = rawNx;
+        let ny = rawNy;
+
+        if (dragged) {
+          const pxPerPt = tr.overlayH / Math.max(1, ps.heightPt);
+          const snapThresholdPt = clamp(5 / Math.max(0.25, pxPerPt), 1.2, 4.5);
+          const aligned = computeSmartAlignment({
+            draggedBlock: dragged,
+            candidateBoxX: rawNx,
+            candidateBoxY: rawNy,
+            otherBlocks: ps.blocks,
+            pageWidthPt: ps.widthPt,
+            pageHeightPt: ps.heightPt,
+            snapThresholdPt,
+            disableSnap: e.altKey,
+          });
+          nx = aligned.nx;
+          ny = aligned.ny;
+          setActiveGuides(aligned.guides);
+          setAlignedTargetIds(aligned.alignedBlockIds);
+        }
+
         onUpdateBlockRef.current(
           tr.blockId,
           (b) => ({
@@ -273,6 +346,8 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       if (!tr) return;
       activeTransformRef.current = null;
       setActiveAngleReadout(null);
+      setActiveGuides([]);
+      setAlignedTargetIds([]);
       onTransformEndRef.current?.(tr.didChange);
     };
 
@@ -447,12 +522,20 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
       ? pageState.blocks.find((b) => b.id === selectedBlockId) ?? null
       : null;
 
+  const externalHoveredBlock =
+    !compareOriginal && externalHoveredBlockId
+      ? pageState.blocks.find((b) => b.id === externalHoveredBlockId) ?? null
+      : null;
+
   const selectedPad = selectedBlock?.erasePad ?? { top: 0, right: 0, bottom: 0, left: 0 };
   const hasVisibleCutPad =
     selectedPad.top > 0 || selectedPad.right > 0 || selectedPad.bottom > 0 || selectedPad.left > 0;
 
   return (
-    <div className="flex-1 overflow-auto overscroll-contain canvas-backdrop p-3 sm:p-6 lg:p-8 pb-28 sm:pb-24">
+    <div
+      ref={scrollWrapRef}
+      className="flex-1 overflow-auto overscroll-contain canvas-backdrop p-3 sm:p-6 lg:p-8 pb-28 sm:pb-24"
+    >
       <div
         className="relative mx-auto bg-white shadow-[0_12px_36px_-10px_rgba(15,23,42,0.22),0_0_0_1px_rgba(15,23,42,0.06)] shrink-0"
         style={{
@@ -500,6 +583,7 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
             pageState.blocks.map((block: TextBlock) => {
               if (block.id === selectedBlockId) return null;
               const isHovered = block.id === hoveredId;
+              const isAlignedTarget = alignedTargetIds.includes(block.id);
               const modified = isBlockModified(block);
 
               return (
@@ -524,15 +608,117 @@ export const PdfCanvasView: React.FC<PdfCanvasViewProps> = ({
                         : undefined,
                   }}
                   className={`absolute rounded-[2px] transition-colors duration-100 focus-visible:outline-none ${
-                    isHovered
-                      ? 'ring-1 ring-[#2563eb]/70 bg-[#2563eb]/[0.06]'
-                      : modified
-                        ? 'ring-1 ring-dashed ring-[#2563eb]/40 hover:ring-[#2563eb]'
-                        : 'ring-1 ring-transparent hover:ring-[#2563eb]/60'
+                    isAlignedTarget
+                      ? 'ring-1 ring-[#ff2d78]/85 bg-[#ff2d78]/[0.05]'
+                      : isHovered
+                        ? 'ring-1 ring-[#2563eb]/70 bg-[#2563eb]/[0.06]'
+                        : modified
+                          ? 'ring-1 ring-dashed ring-[#2563eb]/40 hover:ring-[#2563eb]'
+                          : 'ring-1 ring-transparent hover:ring-[#2563eb]/60'
                   }`}
                 />
               );
             })}
+
+          {/* Figma-style Hover Locator Overlay when hovering an item in the right sidebar */}
+          {externalHoveredBlock && (
+            <div
+              ref={hoverHighlightRef}
+              aria-hidden="true"
+              style={{
+                left: `${externalHoveredBlock.box.x * 100}%`,
+                top: `${externalHoveredBlock.box.y * 100}%`,
+                width: `${externalHoveredBlock.box.w * 100}%`,
+                height: `${externalHoveredBlock.box.h * 100}%`,
+                transform:
+                  Math.abs(externalHoveredBlock.style.rotationDeg) > 0.3
+                    ? `rotate(${externalHoveredBlock.style.rotationDeg}deg)`
+                    : undefined,
+              }}
+              className="absolute z-30 pointer-events-none rounded-[3px] border-2 border-[#2563eb] bg-[#2563eb]/[0.16] shadow-[0_0_0_4px_rgba(37,99,235,0.22)] transition-all duration-100"
+            >
+              <span className="absolute -top-1 -left-1 w-2 h-2 rounded-full bg-[#2563eb] ring-2 ring-white" />
+              <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-[#2563eb] ring-2 ring-white" />
+              <span className="absolute -bottom-1 -left-1 w-2 h-2 rounded-full bg-[#2563eb] ring-2 ring-white" />
+              <span className="absolute -bottom-1 -right-1 w-2 h-2 rounded-full bg-[#2563eb] ring-2 ring-white" />
+              <div
+                dir="rtl"
+                className={`absolute left-1/2 -translate-x-1/2 ${
+                  externalHoveredBlock.box.y < 0.08 ? 'top-full mt-1.5' : '-top-6'
+                } px-2 py-0.5 rounded bg-[#2563eb] text-white text-[10px] font-medium shadow-md whitespace-nowrap max-w-[200px] truncate`}
+              >
+                {externalHoveredBlock.text || 'نص فارغ'}
+              </div>
+            </div>
+          )}
+
+          {/* Figma-grade Smart Alignment Guides while moving a text block */}
+          {activeGuides.length > 0 && (
+            <svg
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full pointer-events-none z-30 overflow-visible"
+              viewBox={`0 0 ${displayWidthPx} ${displayHeightPx}`}
+            >
+              {activeGuides.map((g, idx) => {
+                if (g.orientation === 'vertical') {
+                  const xPx = Math.round(g.posNorm * displayWidthPx) + 0.5;
+                  const y1 = g.spanStartNorm * displayHeightPx;
+                  const y2 = g.spanEndNorm * displayHeightPx;
+                  return (
+                    <g key={`vg_${idx}`}>
+                      <line
+                        x1={xPx}
+                        y1={y1}
+                        x2={xPx}
+                        y2={y2}
+                        stroke="#ff2d78"
+                        strokeWidth={1}
+                        strokeDasharray={g.isPageCenter ? '4 3' : undefined}
+                      />
+                      {g.markersNorm.map((my, mIdx) => {
+                        const cy = my * displayHeightPx;
+                        return (
+                          <path
+                            key={mIdx}
+                            d={`M ${xPx - 2.5} ${cy - 2.5} L ${xPx + 2.5} ${cy + 2.5} M ${xPx + 2.5} ${cy - 2.5} L ${xPx - 2.5} ${cy + 2.5}`}
+                            stroke="#ff2d78"
+                            strokeWidth={1.1}
+                          />
+                        );
+                      })}
+                    </g>
+                  );
+                }
+                const yPx = Math.round(g.posNorm * displayHeightPx) + 0.5;
+                const x1 = g.spanStartNorm * displayWidthPx;
+                const x2 = g.spanEndNorm * displayWidthPx;
+                return (
+                  <g key={`hg_${idx}`}>
+                    <line
+                      x1={x1}
+                      y1={yPx}
+                      x2={x2}
+                      y2={yPx}
+                      stroke="#ff2d78"
+                      strokeWidth={1}
+                      strokeDasharray={g.isPageCenter ? '4 3' : undefined}
+                    />
+                    {g.markersNorm.map((mx, mIdx) => {
+                      const cx = mx * displayWidthPx;
+                      return (
+                        <path
+                          key={mIdx}
+                          d={`M ${cx - 2.5} ${yPx - 2.5} L ${cx + 2.5} ${yPx + 2.5} M ${cx + 2.5} ${yPx - 2.5} L ${cx - 2.5} ${yPx + 2.5}`}
+                          stroke="#ff2d78"
+                          strokeWidth={1.1}
+                        />
+                      );
+                    })}
+                  </g>
+                );
+              })}
+            </svg>
+          )}
 
           {/* Exact outer cut-margin preview (strictly reflects user's Cut Outside margins) */}
           {selectedBlock && (hasVisibleCutPad || showCutMarginOutline) && (

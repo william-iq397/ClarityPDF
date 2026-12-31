@@ -25,7 +25,9 @@ import { isBlockModified } from '../lib/pdfEngine';
 interface InspectorPanelProps {
   blocks: TextBlock[];
   selectedBlock: TextBlock | null;
+  hoveredBlockId?: string | null;
   onSelectBlock: (id: string | null) => void;
+  onHoverBlock?: (id: string | null) => void;
   onUpdateBlock: (id: string, updater: (b: TextBlock) => TextBlock, recordHistory?: boolean) => void;
   onResetBlock: (id: string) => void;
   onDeleteBlock: (id: string) => void;
@@ -63,7 +65,9 @@ const WEIGHT_OPTIONS = [
 export const InspectorPanel: React.FC<InspectorPanelProps> = ({
   blocks,
   selectedBlock,
+  hoveredBlockId,
   onSelectBlock,
+  onHoverBlock,
   onUpdateBlock,
   onResetBlock,
   onDeleteBlock,
@@ -949,7 +953,10 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto divide-y divide-[#f1f3f6]">
+      <div
+        className="flex-1 overflow-y-auto divide-y divide-[#f1f3f6]"
+        onMouseLeave={() => onHoverBlock?.(null)}
+      >
         {isAnalyzing && blocks.length === 0 ? (
           <div className="p-6 text-center space-y-2.5">
             <div className="w-5 h-5 border-2 border-[#2563eb] border-t-transparent rounded-full animate-spin mx-auto" />
@@ -987,11 +994,23 @@ export const InspectorPanel: React.FC<InspectorPanelProps> = ({
         ) : (
           filteredBlocks.map((block) => {
             const modified = isBlockModified(block);
+            const isHovered = hoveredBlockId === block.id;
             return (
               <button
                 key={block.id}
-                onClick={() => onSelectBlock(block.id)}
-                className="w-full text-right px-4 py-2.5 hover:bg-[#f8faff] transition-colors block"
+                onMouseEnter={() => onHoverBlock?.(block.id)}
+                onMouseLeave={() => onHoverBlock?.(null)}
+                onFocus={() => onHoverBlock?.(block.id)}
+                onBlur={() => onHoverBlock?.(null)}
+                onClick={() => {
+                  onHoverBlock?.(null);
+                  onSelectBlock(block.id);
+                }}
+                className={`w-full text-right px-4 py-2.5 transition-colors block border-r-2 ${
+                  isHovered
+                    ? 'bg-[#eef2ff] border-r-[#2563eb]'
+                    : 'border-r-transparent hover:bg-[#f8faff]'
+                }`}
               >
                 <div className="flex items-start justify-between gap-2">
                   <span

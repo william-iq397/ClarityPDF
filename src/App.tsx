@@ -19,8 +19,10 @@ import {
   PanelRight,
   Paintbrush,
   Pipette,
+  Sparkles,
+  Cpu,
 } from 'lucide-react';
-import type { BoundingBoxNorm, BrushStroke, PageState, TextBlock, TextStyle } from './types/pdf';
+import type { BoundingBoxNorm, BrushStroke, EngineMode, PageState, TextBlock, TextStyle } from './types/pdf';
 import {
   analyzePageWithAI,
   exportEditedPdf,
@@ -52,6 +54,8 @@ import {
   recordUserInstruction,
   type AiMemoryState,
 } from './lib/aiMemory';
+import { analyzePageLocally } from './lib/localOcrEngine';
+import { runLocalRuleEdit } from './lib/localCommandEngine';
 import { UploadScreen } from './components/UploadScreen';
 import { InspectorPanel } from './components/InspectorPanel';
 import { AgentChatPanel, type AgentMessage } from './components/AgentChatPanel';
@@ -64,6 +68,7 @@ function clonePages(pages: PageState[]): PageState[] {
     blocks: p.blocks.map((b) => ({
       ...b,
       box: { ...b.box },
+      originalBox: b.originalBox ? { ...b.originalBox } : undefined,
       erasePad: b.erasePad ? { ...b.erasePad } : undefined,
       style: { ...b.style },
       originalStyle: { ...b.originalStyle },
@@ -149,12 +154,23 @@ export default function App() {
   const [isAgentBusy, setIsAgentBusy] = useState(false);
   const [agentBusyText, setAgentBusyText] = useState<string>('جارٍ المقارنة والمطابقة…');
   const [showCutMarginOutline, setShowCutMarginOutline] = useState(false);
+  const [sidebarHoveredBlockId, setSidebarHoveredBlockId] = useState<string | null>(null);
 
   // Freehand background color brush ("drawer") tool state
   const [brushColor, setBrushColor] = useState('#ffffff');
   const [brushThickness, setBrushThickness] = useState(8);
   const [brushLayer, setBrushLayer] = useState<'below' | 'above'>('below');
   const [eyedropperTarget, setEyedropperTarget] = useState<'ink' | 'brush'>('ink');
+
+  // Dual-engine mode: 'ai' (Gemini cloud) vs 'local' (100% client-side libraries, $0 cost)
+  const [engineMode, setEngineMode] = useState<EngineMode>(() => {
+    try {
+      return localStorage.getItem('claritypdf_engine_mode_v1') === 'local' ? 'local' : 'ai';
+    } catch {
+      return 'ai';
+    }
+  });
+  const [localScanProgress, setLocalScanProgress] = useState<number | null>(null);
 
   // Persistent AI editing memory (learns user preferences & AI->user corrections over time)
   const [aiMemory, setAiMemory] = useState<AiMemoryState>(() => loadAiMemory());
@@ -199,6 +215,24 @@ export default function App() {
       setToastMsg((curr) => (curr === msg ? null : curr));
     }, 2800);
   }, []);
+
+  const handleChangeEngineMode = useCallback(
+    (mode: EngineMode) => {
+      setEngineMode(mode);
+      setLocalScanProgress(null);
+      try {
+        localStorage.setItem('claritypdf_engine_mode_v1', mode);
+      } catch {
+        // Ignore storage errors
+      }
+      showToast(
+        mode === 'local'
+          ? 'تم التبديل إلى الوضع المحلي المجاني (بدون AI)'
+          : 'تم التبديل إلى وضع الذكاء الاصطناعي (AI)',
+      );
+    },
+    [showToast],
+  );
 
   const currentPage = pages[currentPageIndex] ?? null;
   const currentBaseCanvas = sessionRef.current?.pageCanvases.get(currentPageIndex) ?? null;
@@ -272,6 +306,7 @@ export default function App() {
       setIsLoadingFile(true);
       setErrorBanner(null);
       setSelectedBlockId(null);
+      setSidebarHoveredBlockId(null);
       setHistoryPast([]);
       setHistoryFuture([]);
       setAgentMessages([]);
@@ -430,6 +465,7 @@ export default function App() {
       if (!session || pageIdx < 0 || pageIdx >= session.pageCount) return;
       setCurrentPageIndex(pageIdx);
       setSelectedBlockId(null);
+      setSidebarHoveredBlockId(null);
       setTool('select');
 
       const target = pages[pageIdx];
@@ -456,6 +492,7 @@ export default function App() {
     }
     setIsAnalyzingPage(false);
     setIsAnalyzingRegion(false);
+    setLocalScanProgress(null);
     if (cancelled) {
       showToast('تم إلغاء المسح');
     }
@@ -471,14 +508,16 @@ export default function App() {
     scanAbortRef.current = controller;
     scanTimedOutRef.current = false;
 
+    const timeoutMs = engineMode === 'local' ? 65000 : 26000;
     const timeoutId = window.setTimeout(() => {
       if (scanAbortRef.current === controller) {
         scanTimedOutRef.current = true;
         controller.abort();
       }
-    }, 26000);
+    }, timeoutMs);
 
     setIsAnalyzingPage(true);
+    setLocalScanProgress(null);
     setErrorBanner(null);
 
     try {
@@ -507,6 +546,20 @@ export default function App() {
       if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
         // Digital PDF with clean embedded text — instant scan!
         nextBlocks = nativeRes.blocks;
+      } else if (engineMode === 'local') {
+        const result = await analyzePageLocally(
+          canvas,
+          currentPageIndex,
+          currentPage.heightPt,
+          undefined,
+          controller.signal,
+          (pct) => setLocalScanProgress(pct),
+        );
+        if (controller.signal.aborted) return;
+        nextBlocks = result.blocks;
+        isScannedOrPhoto = result.isScannedOrPhoto;
+        estimatedBlur = result.estimatedBlur;
+        estimatedGrain = result.estimatedGrain;
       } else {
         const result = await analyzePageWithAI(
           canvas,
@@ -543,12 +596,14 @@ export default function App() {
         }),
       );
 
+      const usedLocalOcr = engineMode === 'local' && (nativeRes.needsVisualOcr || nativeRes.blocks.length === 0);
+      const modeSuffix = usedLocalOcr ? ' (محلياً بدون AI)' : '';
       if (mergeStats.keptCount > 0) {
         showToast(
-          `تمت إضافة ${mergeStats.addedCount} نص جديد مع الحفاظ على ${mergeStats.keptCount} تعديل`,
+          `تمت إضافة ${mergeStats.addedCount} نص جديد مع الحفاظ على ${mergeStats.keptCount} تعديل${modeSuffix}`,
         );
       } else {
-        showToast(`تم اكتشاف ${mergeStats.addedCount} نص قابل للتعديل`);
+        showToast(`تم اكتشاف ${mergeStats.addedCount} نص قابل للتعديل${modeSuffix}`);
       }
     } catch (err: any) {
       if (err?.name === 'AbortError' || controller.signal.aborted) {
@@ -563,9 +618,10 @@ export default function App() {
       if (scanAbortRef.current === controller) {
         scanAbortRef.current = null;
         setIsAnalyzingPage(false);
+        setLocalScanProgress(null);
       }
     }
-  }, [currentPage, currentPageIndex, pages, showToast]);
+  }, [currentPage, currentPageIndex, engineMode, pages, showToast]);
 
   const handleDrawRegionComplete = useCallback(
     async (box: BoundingBoxNorm) => {
@@ -583,20 +639,31 @@ export default function App() {
           regionTimedOutRef.current = true;
           controller.abort();
         }
-      }, 24000);
+      }, engineMode === 'local' ? 65000 : 24000);
 
       setTool('select');
       setIsAnalyzingRegion(true);
+      setLocalScanProgress(null);
       setErrorBanner(null);
 
       try {
-        const result = await analyzePageWithAI(
-          canvas,
-          currentPageIndex,
-          currentPage.heightPt,
-          box,
-          controller.signal,
-        );
+        const result =
+          engineMode === 'local'
+            ? await analyzePageLocally(
+                canvas,
+                currentPageIndex,
+                currentPage.heightPt,
+                box,
+                controller.signal,
+                (pct) => setLocalScanProgress(pct),
+              )
+            : await analyzePageWithAI(
+                canvas,
+                currentPageIndex,
+                currentPage.heightPt,
+                box,
+                controller.signal,
+              );
         if (controller.signal.aborted) return;
         setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
         setHistoryFuture([]);
@@ -623,6 +690,7 @@ export default function App() {
             originalText: '',
             text: '',
             box,
+            originalBox: { ...box },
             offsetXPt: 0,
             offsetYPt: 0,
             eraseBackground: false,
@@ -684,10 +752,11 @@ export default function App() {
         if (regionAbortRef.current === controller) {
           regionAbortRef.current = null;
           setIsAnalyzingRegion(false);
+          setLocalScanProgress(null);
         }
       }
     },
-    [currentPage, currentPageIndex, pages, showToast],
+    [currentPage, currentPageIndex, engineMode, pages, showToast],
   );
 
   const handleUpdateBlock = useCallback(
@@ -809,6 +878,7 @@ export default function App() {
         (b) => ({
           ...b,
           text: b.originalText,
+          box: b.originalBox ? { ...b.originalBox } : b.box,
           offsetXPt: 0,
           offsetYPt: 0,
           erasePad: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -926,20 +996,43 @@ export default function App() {
           agentTimedOutRef.current = true;
           controller.abort();
         }
-      }, 24000);
+      }, engineMode === 'local' ? 65000 : 24000);
 
       setIsAgentBusy(true);
-      setAgentBusyText('جارٍ المقارنة والمطابقة…');
+      setAgentBusyText(
+        engineMode === 'local' ? 'جارٍ التنفيذ محلياً (بدون AI)…' : 'جارٍ المقارنة والمطابقة…',
+      );
 
       let beforeThumb: string | undefined;
       let afterThumb: string | undefined;
 
       try {
-        // Auto-scan the page first if the user asks the AI to edit before hitting "مسح الصفحة"
+        if (isVoice && engineMode === 'local') {
+          setAgentMessages((prev) => [
+            ...prev,
+            {
+              id: `a_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              role: 'assistant',
+              text: 'التسجيل الصوتي يتطلب وضع الذكاء الاصطناعي (AI). في الوضع المحلي المجاني يمكنك كتابة أمرك أو استخدام المحرر اليدوي.',
+              error: true,
+            },
+          ]);
+          return;
+        }
+
+        // If user has NOT scanned the page AND has NO selected blocks in the All tab yet,
+        // auto-scan the whole page first. If they already selected content in the All tab,
+        // let the assistant look smartly inside those blocks first without overriding with a full scan.
         let activeBlocks: TextBlock[] = currentPage.blocks;
         const session = sessionRef.current;
-        if (activeBlocks.length === 0 && session) {
-          setAgentBusyText('جارٍ مسح الصفحة تلقائياً لتنفيذ طلبك…');
+        const hasFullPageScan = Boolean(currentPage.nativeExtracted || currentPage.aiAnalyzed);
+        const isPartialSelection = !hasFullPageScan && activeBlocks.length > 0;
+        if (!hasFullPageScan && activeBlocks.length === 0 && session) {
+          setAgentBusyText(
+            engineMode === 'local'
+              ? 'جارٍ المسح المحلي (Tesseract) تلقائياً…'
+              : 'جارٍ مسح الصفحة تلقائياً لتنفيذ طلبك…',
+          );
           let canvas = session.pageCanvases.get(currentPageIndex);
           if (!canvas) {
             const rendered = await renderPageToCanvas(session, currentPageIndex);
@@ -963,6 +1056,20 @@ export default function App() {
 
           if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
             scannedBlocks = nativeRes.blocks;
+          } else if (engineMode === 'local') {
+            const scanRes = await analyzePageLocally(
+              canvas,
+              currentPageIndex,
+              currentPage.heightPt,
+              undefined,
+              controller.signal,
+              (pct) => setAgentBusyText(`جارٍ المسح المحلي (Tesseract)… ${pct}%`),
+            );
+            if (controller.signal.aborted) return;
+            scannedBlocks = scanRes.blocks;
+            isScannedOrPhoto = scanRes.isScannedOrPhoto;
+            estimatedBlur = scanRes.estimatedBlur;
+            estimatedGrain = scanRes.estimatedGrain;
           } else {
             const scanRes = await analyzePageWithAI(
               canvas,
@@ -978,7 +1085,8 @@ export default function App() {
             estimatedGrain = scanRes.estimatedGrain;
           }
 
-          if (scannedBlocks.length === 0) {
+          const mergedNow = mergeScannedBlocksPreservingEdits(activeBlocks, scannedBlocks);
+          if (mergedNow.blocks.length === 0) {
             setAgentMessages((prev) => [
               ...prev,
               {
@@ -991,7 +1099,7 @@ export default function App() {
             return;
           }
 
-          activeBlocks = scannedBlocks;
+          activeBlocks = mergedNow.blocks;
           setPages((prev) =>
             prev.map((p) => {
               if (p.pageIndex !== currentPageIndex) return p;
@@ -1008,7 +1116,7 @@ export default function App() {
             }),
           );
 
-          // Reset timeout window for the AI edit request itself
+          // Reset timeout window for the edit step itself
           window.clearTimeout(timeoutId);
           timeoutId = window.setTimeout(() => {
             if (agentAbortRef.current === controller) {
@@ -1019,13 +1127,16 @@ export default function App() {
           setAgentBusyText('جارٍ تنفيذ التعديل على الصفحة…');
         }
 
+        const resolvedBaseCanvas =
+          session?.pageCanvases.get(currentPageIndex) ?? currentBaseCanvas;
+
         const shouldCaptureCrops =
-          Boolean(selectedBlock && currentBaseCanvas) &&
+          Boolean(selectedBlock && resolvedBaseCanvas) &&
           (forceCompare || (selectedBlock ? isBlockModified(selectedBlock) : false));
 
-        if (shouldCaptureCrops && selectedBlock && currentBaseCanvas) {
+        if (shouldCaptureCrops && selectedBlock && resolvedBaseCanvas) {
           const crops = captureBeforeAfterCrops(
-            currentBaseCanvas,
+            resolvedBaseCanvas,
             selectedBlock,
             currentPage.heightPt,
             currentPage.brushStrokes,
@@ -1039,6 +1150,12 @@ export default function App() {
           id: b.id,
           text: b.text,
           originalText: b.originalText,
+          box: {
+            x: Number(b.box.x.toFixed(3)),
+            y: Number(b.box.y.toFixed(3)),
+            w: Number(b.box.w.toFixed(3)),
+            h: Number(b.box.h.toFixed(3)),
+          },
           style: {
             fontFamily: b.style.fontFamily,
             fontSizePt: b.style.fontSizePt,
@@ -1068,25 +1185,41 @@ export default function App() {
           setAiMemory((mem) => recordUserInstruction(mem, message, selectedBlock?.text));
         }
 
-        const resp = await fetch('/api/agent-edit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            message,
-            audioBase64,
-            audioMimeType,
-            selectedBlock: selectedPayload,
-            pageBlocks: compactBlocks,
-            beforeImageBase64: beforeThumb,
-            afterImageBase64: afterThumb,
-            learnedProfile,
-          }),
-        });
+        let data: any = {};
 
-        const data = await resp.json().catch(() => ({}));
-        if (!resp.ok) {
-          throw new Error(data?.error || 'فشل طلب المساعد الذكي.');
+        if (engineMode === 'local') {
+          // 100% client-side library execution — ZERO AI API calls ($0 cost)
+          data = runLocalRuleEdit({
+            message: message || '',
+            selectedBlock,
+            pageBlocks: activeBlocks,
+            baseCanvas: resolvedBaseCanvas,
+            pageHeightPt: currentPage.heightPt,
+            memory: aiMemory,
+            isPartialSelection,
+          });
+        } else {
+          const resp = await fetch('/api/agent-edit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              message,
+              audioBase64,
+              audioMimeType,
+              selectedBlock: selectedPayload,
+              pageBlocks: compactBlocks,
+              beforeImageBase64: beforeThumb,
+              afterImageBase64: afterThumb,
+              learnedProfile,
+              isPartialSelection,
+            }),
+          });
+
+          data = await resp.json().catch(() => ({}));
+          if (!resp.ok) {
+            throw new Error(data?.error || 'فشل طلب المساعد الذكي.');
+          }
         }
 
         if (isVoice && typeof data.transcript === 'string' && data.transcript.trim()) {
@@ -1144,6 +1277,7 @@ export default function App() {
                           ? {
                               ...b,
                               text: b.originalText,
+                              box: b.originalBox ? { ...b.originalBox } : b.box,
                               offsetXPt: 0,
                               offsetYPt: 0,
                               style: { ...b.originalStyle },
@@ -1335,7 +1469,7 @@ export default function App() {
         }
       }
     },
-    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId],
+    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, engineMode, isAgentBusy, pages, selectedBlock, selectedBlockId],
   );
 
   const handleCancelAgent = useCallback(() => {
@@ -1403,6 +1537,8 @@ export default function App() {
           onSelectFile={handleSelectIncomingFile}
           isLoading={isLoadingFile}
           error={errorBanner}
+          engineMode={engineMode}
+          onChangeEngineMode={handleChangeEngineMode}
         />
         {pendingScanImage && (
           <ScanEnhanceModal
@@ -1468,6 +1604,41 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <div
+            role="group"
+            aria-label="وضع المحرك"
+            className="inline-flex items-center p-0.5 rounded-lg bg-[#f3f4f6] border border-[#e5e7eb] shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => handleChangeEngineMode('ai')}
+              title="الوضع الذكي بالذكاء الاصطناعي (AI)"
+              className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+                engineMode === 'ai'
+                  ? 'bg-white text-[#111827] shadow-xs'
+                  : 'text-[#6b7280] hover:text-[#111827]'
+              }`}
+            >
+              <Sparkles className="w-3 h-3 text-[#2563eb]" />
+              <span className="md:hidden">AI</span>
+              <span className="hidden md:inline">ذكاء اصطناعي</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleChangeEngineMode('local')}
+              title="الوضع المحلي بالمكتبات فقط (بدون AI · تكلفة 0$)"
+              className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-md text-[11px] sm:text-xs font-medium flex items-center gap-1 transition-all whitespace-nowrap ${
+                engineMode === 'local'
+                  ? 'bg-white text-[#047857] shadow-xs'
+                  : 'text-[#6b7280] hover:text-[#111827]'
+              }`}
+            >
+              <Cpu className="w-3 h-3 text-[#059669]" />
+              <span className="md:hidden">محلي 0$</span>
+              <span className="hidden md:inline">بدون AI (0$)</span>
+            </button>
+          </div>
+
           <button
             onClick={() => openInputRef.current?.click()}
             title="فتح ملف PDF أو صورة"
@@ -1499,8 +1670,8 @@ export default function App() {
           {!leftOpen && (
             <button
               onClick={openLeftPanel}
-              title="إظهار المساعد الذكي"
-              aria-label="إظهار المساعد الذكي"
+              title={engineMode === 'local' ? 'إظهار المساعد المحلي' : 'إظهار المساعد الذكي'}
+              aria-label={engineMode === 'local' ? 'إظهار المساعد المحلي' : 'إظهار المساعد الذكي'}
               className="h-8 sm:h-9 px-2 sm:px-2.5 rounded-lg border border-[#d8dde6] bg-white text-xs font-medium text-[#374151] hover:bg-[#f9fafb] flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
               <PanelLeft className="w-3.5 h-3.5" />
@@ -1527,6 +1698,8 @@ export default function App() {
                 isBusy={isAgentBusy}
                 busyText={agentBusyText}
                 hasScannedBlocks={(currentPage?.blocks.length ?? 0) > 0}
+                engineMode={engineMode}
+                onChangeEngineMode={handleChangeEngineMode}
                 memory={aiMemory}
                 onClearMemory={() => {
                   setAiMemory(clearAiMemory());
@@ -1618,6 +1791,7 @@ export default function App() {
               baseCanvas={currentBaseCanvas}
               zoom={zoom}
               selectedBlockId={selectedBlockId}
+              externalHoveredBlockId={sidebarHoveredBlockId}
               tool={tool}
               compareOriginal={compareOriginal}
               isAnalyzingRegion={isAnalyzingRegion}
@@ -1628,6 +1802,7 @@ export default function App() {
               onAddBrushStroke={handleAddBrushStroke}
               onSelectBlock={(id) => {
                 setSelectedBlockId(id);
+                setSidebarHoveredBlockId(null);
                 if (id && currentPage) {
                   const blk = currentPage.blocks.find((b) => b.id === id);
                   if (blk && !lastCommittedStyleRef.current[id]) {
@@ -1947,7 +2122,15 @@ export default function App() {
             >
               <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin shrink-0" />
               <span className="whitespace-nowrap">
-                {isAnalyzingPage ? 'جارٍ مسح الصفحة…' : 'جارٍ استخراج المنطقة…'}
+                {engineMode === 'local'
+                  ? localScanProgress !== null
+                    ? `جارٍ المسح المحلي (بدون AI)… ${localScanProgress}%`
+                    : isAnalyzingPage
+                      ? 'جارٍ المسح المحلي (بدون AI)…'
+                      : 'جارٍ استخراج المنطقة محلياً…'
+                  : isAnalyzingPage
+                    ? 'جارٍ مسح الصفحة…'
+                    : 'جارٍ استخراج المنطقة…'}
               </span>
               <button
                 type="button"
@@ -1980,7 +2163,12 @@ export default function App() {
               <InspectorPanel
                 blocks={currentPage?.blocks ?? []}
                 selectedBlock={selectedBlock}
-                onSelectBlock={setSelectedBlockId}
+                hoveredBlockId={sidebarHoveredBlockId}
+                onSelectBlock={(id) => {
+                  setSidebarHoveredBlockId(null);
+                  setSelectedBlockId(id);
+                }}
+                onHoverBlock={setSidebarHoveredBlockId}
                 onUpdateBlock={handleUpdateBlock}
                 onResetBlock={handleResetBlock}
                 onDeleteBlock={handleDeleteBlock}

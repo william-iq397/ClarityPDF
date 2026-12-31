@@ -197,6 +197,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
       beforeImageBase64,
       afterImageBase64,
       learnedProfile,
+      isPartialSelection,
     } = body;
 
     const hasText = typeof message === 'string' && message.trim().length > 0;
@@ -267,6 +268,7 @@ export default async function handler(req: VercelReq, res: VercelRes) {
     const contextSummary = JSON.stringify({
       selectedBlock: selectedBlock ?? null,
       pageBlocks: safeBlocks,
+      isPartialSelection: Boolean(isPartialSelection),
       availableFonts: Array.from(VALID_FONT_IDS),
       userLearnedMemory: learnedProfile && typeof learnedProfile === 'object' ? learnedProfile : null,
     });
@@ -280,10 +282,14 @@ export default async function handler(req: VercelReq, res: VercelRes) {
 
     const systemInstruction = `You are a precision PDF typography & visual retouching agent inside ClarityPDF.
 You understand BOTH Arabic and English (typed or spoken voice messages). ALWAYS reply in the same language the user used.
-CRITICAL HONESTY RULE:
+CRITICAL HONESTY & PARTIAL-SELECTION RULE:
 - You can ONLY edit blocks whose exact "id" exists in "pageBlocks" or "selectedBlock".
+- Check smartly whether the content the user wants to edit actually exists in "pageBlocks" (the "All / الكل" tab).
+- If "isPartialSelection" is true (the user selected specific content without scanning the whole page) AND the user asks to edit a field, phrase, label, or number that does NOT exist in "pageBlocks":
+  * DO NOT guess or modify an unrelated block from "pageBlocks"!
+  * Omit "targetBlockId", "changes", and "edits".
+  * Tell the user to select that content first and write the message again (Arabic: "هذا المحتوى غير موجود ضمن العناصر المحددة في تبويب «الكل». يرجى تحديد المحتوى أولاً ثم إعادة كتابة الرسالة." / English: "This content was not found in the All tab. Please select the content first and write your message again.").
 - NEVER claim in "reply" that you modified, changed, or updated anything unless you actually output a valid existing "targetBlockId" with non-empty "changes" (or valid items in "edits[]", or revert=true).
-- If no matching text block exists in "pageBlocks", clearly tell the user you could not find that field and ask them to select it with "تحديد منطقة".
 Your job:
 1. USE LEARNED USER MEMORY FIRST (when "userLearnedMemory" is present):
    - Follow "userLearnedMemory.scriptPreferences" for the matching script ("arabic", "digits", "latin", "mixed") as your smart starting baseline.
@@ -352,8 +358,15 @@ Your job:
 
     // Never return a fake success reply if no real block change was validated
     let reply = typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply.trim() : '';
+    const isEn = hasText && !/[\u0600-\u06FF]/.test(message) && /[a-zA-Z]/.test(message);
     if (!applied && /(تم تعديل|قمت بتعديل|تم تغيير|قمت بتغيير|تم التحديث|updated|changed)/i.test(reply)) {
-      reply = 'لم أتمكن من تحديد النص المطلوب داخل الصفحة لتعديله. جرّب اختياره بأداة «تحديد منطقة» أو النقر عليه أولاً.';
+      reply = isEn
+        ? 'This content was not found in the All tab. Please select the content first and write your message again.'
+        : 'هذا المحتوى غير موجود ضمن العناصر المحددة في تبويب «الكل». يرجى تحديد المحتوى أولاً ثم إعادة كتابة الرسالة.';
+    } else if (!applied && isPartialSelection && (!reply || !/(تحديد|select)/i.test(reply))) {
+      reply = isEn
+        ? 'This content was not found in the All tab. Please select the content first and write your message again.'
+        : 'هذا المحتوى غير موجود ضمن العناصر المحددة في تبويب «الكل». يرجى تحديد المحتوى أولاً ثم إعادة كتابة الرسالة.';
     } else if (!reply) {
       reply = applied ? 'تم تطبيق التعديل.' : 'لم يتم إجراء أي تعديل.';
     }

@@ -14,6 +14,7 @@ import {
   autoCalibrateStyleToOriginal,
   renderBrushStrokesToCanvas,
   renderEditedBlockPatch,
+  renderOriginalBoxErasePatch,
   renderSingleBrushStrokePatch,
   sampleBlockPixels,
   snapBoxToInk,
@@ -297,6 +298,7 @@ export async function extractNativeBlocks(
       originalText: combinedText,
       text: combinedText,
       box,
+      originalBox: { ...box },
       offsetXPt: 0,
       offsetYPt: 0,
       eraseBackground: true,
@@ -516,6 +518,7 @@ export async function analyzePageWithAI(
       originalText: raw.text,
       text: raw.text,
       box,
+      originalBox: { ...box },
       offsetXPt: 0,
       offsetYPt: 0,
       eraseBackground: true,
@@ -537,10 +540,22 @@ export async function analyzePageWithAI(
   };
 }
 
+export function hasBlockMovedOrResized(block: TextBlock): boolean {
+  const ob = block.originalBox;
+  if (!ob) return false;
+  return (
+    Math.abs(block.box.x - ob.x) > 0.0004 ||
+    Math.abs(block.box.y - ob.y) > 0.0004 ||
+    Math.abs(block.box.w - ob.w) > 0.0004 ||
+    Math.abs(block.box.h - ob.h) > 0.0004
+  );
+}
+
 export function isBlockModified(block: TextBlock): boolean {
   if (block.source === 'manual' && !block.eraseBackground) {
     return block.text.trim().length > 0;
   }
+  if (hasBlockMovedOrResized(block)) return true;
   if (block.text !== block.originalText) return true;
   if (Math.abs(block.offsetXPt) > 0.05 || Math.abs(block.offsetYPt) > 0.05) return true;
   if (
@@ -602,7 +617,14 @@ export function mergeScannedBlocksPreservingEdits(
   if (kept.length === 0) {
     return { blocks: incoming, keptCount: 0, addedCount: incoming.length };
   }
-  const added = incoming.filter((inc) => !kept.some((k) => boxesSignificantlyOverlap(k.box, inc.box)));
+  const added = incoming.filter(
+    (inc) =>
+      !kept.some(
+        (k) =>
+          boxesSignificantlyOverlap(k.box, inc.box) ||
+          (k.originalBox ? boxesSignificantlyOverlap(k.originalBox, inc.box) : false),
+      ),
+  );
   return {
     blocks: [...kept, ...added],
     keptCount: kept.length,
@@ -672,9 +694,19 @@ export async function exportEditedPdf(
         if (patch) await stampPatch(patch);
       }
 
-      // 2. Lossless vector surgical patching directly on the native PDF page!
+      // 2a. First erase original positions of any blocks that were moved/resized
       for (const block of modifiedBlocks) {
-        const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.5);
+        if (!hasBlockMovedOrResized(block) || !block.eraseBackground) continue;
+        const erasePatch = renderOriginalBoxErasePatch(pageCanvas, block, pageState.heightPt);
+        if (erasePatch) await stampPatch(erasePatch);
+      }
+
+      // 2b. Lossless vector surgical patching directly on the native PDF page!
+      for (const block of modifiedBlocks) {
+        const moved = hasBlockMovedOrResized(block);
+        const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.5, {
+          transparentBackground: moved,
+        });
         await stampPatch(patch);
       }
 
@@ -696,7 +728,24 @@ export async function exportEditedPdf(
       renderBrushStrokesToCanvas(cctx, strokes, composite.width, composite.height, pageState.widthPt, 'below');
 
       for (const block of modifiedBlocks) {
-        const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.0);
+        if (!hasBlockMovedOrResized(block) || !block.eraseBackground) continue;
+        const erasePatch = renderOriginalBoxErasePatch(pageCanvas, block, pageState.heightPt);
+        if (erasePatch) {
+          cctx.drawImage(
+            erasePatch.canvas,
+            erasePatch.normX * composite.width,
+            erasePatch.normY * composite.height,
+            erasePatch.normW * composite.width,
+            erasePatch.normH * composite.height,
+          );
+        }
+      }
+
+      for (const block of modifiedBlocks) {
+        const moved = hasBlockMovedOrResized(block);
+        const patch = renderEditedBlockPatch(pageCanvas, block, pageState.heightPt, 2.0, {
+          transparentBackground: moved,
+        });
         cctx.drawImage(
           patch.canvas,
           patch.normX * composite.width,
