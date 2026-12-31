@@ -30,6 +30,12 @@ files:
 
 asar: true
 
+extraResources:
+  - from: build/icon.ico
+    to: build/icon.ico
+  - from: build/icon.png
+    to: build/icon.png
+
 win:
   icon: build/icon.ico
   target:
@@ -45,6 +51,9 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: ClarityPDF
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
 
 mac:
   icon: build/icon.png

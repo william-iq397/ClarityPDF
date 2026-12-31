@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, nativeImage, shell } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -18,7 +18,37 @@ try {
 }
 
 const isDev = !app.isPackaged;
+const APP_ID = 'com.claritypdf.desktop';
 const MAX_PDF_BYTES = 120 * 1024 * 1024; // 120 MB safety cap
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID);
+}
+
+function getAppIconPath() {
+  const fileName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
+  const candidates = [
+    path.join(process.resourcesPath || '', 'build', fileName),
+    path.resolve(__dirname, '../build', fileName),
+    path.resolve(__dirname, '../public', 'icon.png'),
+  ];
+  for (const candidate of candidates) {
+    try {
+      if (candidate && fs.existsSync(candidate)) {
+        return candidate;
+      }
+    } catch {
+      // Ignore unreadable path
+    }
+  }
+  return path.resolve(__dirname, '../build', fileName);
+}
+
+function loadAppIcon() {
+  const iconPath = getAppIconPath();
+  const img = nativeImage.createFromPath(iconPath);
+  return img.isEmpty() ? iconPath : img;
+}
 
 function getStoragePaths() {
   const documentsDir = app.getPath('documents');
@@ -393,13 +423,14 @@ function registerIpcHandlers() {
 }
 
 function createWindow() {
+  const appIcon = loadAppIcon();
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 960,
     minHeight: 640,
     title: 'ClarityPDF',
-    icon: path.resolve(__dirname, process.platform === 'win32' ? '../build/icon.ico' : '../build/icon.png'),
+    icon: appIcon,
     backgroundColor: '#f4f5f7',
     autoHideMenuBar: true,
     webPreferences: {
@@ -409,6 +440,10 @@ function createWindow() {
       sandbox: true,
     },
   });
+
+  if (process.platform !== 'darwin' && typeof mainWindow.setIcon === 'function') {
+    mainWindow.setIcon(appIcon);
+  }
 
   // Block untrusted popups and allow only safe https links externally
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -435,6 +470,12 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  if (process.platform === 'darwin' && app.dock) {
+    const dockIcon = loadAppIcon();
+    if (dockIcon && typeof dockIcon !== 'string' && !dockIcon.isEmpty()) {
+      app.dock.setIcon(dockIcon);
+    }
+  }
   ensureStorageReady();
   registerIpcHandlers();
   setupAutoUpdater();
