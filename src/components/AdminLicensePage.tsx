@@ -234,7 +234,12 @@ export const AdminLicensePage: React.FC<AdminLicensePageProps> = ({ onBackToApp 
   return (
     <div dir="rtl" className="min-h-[100dvh] bg-[#f4f5f7] text-[#111827] flex flex-col">
       <header className="h-14 px-4 sm:px-6 border-b border-[#e2e5ea] bg-white flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <img
+            src={`${import.meta.env.BASE_URL}favicon.svg`}
+            alt=""
+            className="w-7 h-7 rounded-lg shrink-0"
+          />
           <span dir="ltr" className="text-[17px] font-bold tracking-tight whitespace-nowrap shrink-0">
             ClarityPDF
           </span>

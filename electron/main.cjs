@@ -369,6 +369,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     title: 'ClarityPDF',
+    icon: path.resolve(__dirname, process.platform === 'win32' ? '../build/icon.ico' : '../build/icon.png'),
     backgroundColor: '#f4f5f7',
     autoHideMenuBar: true,
     webPreferences: {

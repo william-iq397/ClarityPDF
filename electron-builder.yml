@@ -9,11 +9,13 @@ directories:
 files:
   - dist/**/*
   - electron/**/*
+  - build/icon.*
   - package.json
 
 asar: true
 
 win:
+  icon: build/icon.ico
   target:
     - target: nsis
       arch:
@@ -29,6 +31,7 @@ nsis:
   shortcutName: ClarityPDF
 
 mac:
+  icon: build/icon.png
   target:
     - target: dmg
       arch:
@@ -38,6 +41,7 @@ mac:
   category: public.app-category.productivity
 
 linux:
+  icon: build/icon.png
   target:
     - AppImage
   category: Office

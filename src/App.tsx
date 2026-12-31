@@ -1632,6 +1632,11 @@ export default function App() {
               <span className="hidden sm:inline">المحرر</span>
             </button>
           )}
+          <img
+            src={`${import.meta.env.BASE_URL}favicon.svg`}
+            alt=""
+            className="w-6 h-6 sm:w-7 sm:h-7 rounded-lg shrink-0"
+          />
           <span dir="ltr" className="text-[15px] sm:text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
             ClarityPDF
           </span>

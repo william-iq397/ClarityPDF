@@ -76,7 +76,12 @@ export const UploadScreen: React.FC<UploadScreenProps> = ({
   return (
     <div dir="rtl" className="min-h-[100dvh] flex flex-col bg-[#f4f5f7] text-[#111827]">
       <header className="h-14 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-3 border-b border-[#e2e5ea] bg-white shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <img
+            src={`${import.meta.env.BASE_URL}favicon.svg`}
+            alt=""
+            className="w-7 h-7 rounded-lg shrink-0"
+          />
           <span dir="ltr" className="text-[16px] sm:text-[17px] font-bold tracking-tight text-[#111827] whitespace-nowrap shrink-0">
             ClarityPDF
           </span>
