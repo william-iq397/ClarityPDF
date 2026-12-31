@@ -12,8 +12,8 @@
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
     "electron:dev": "cross-env ELECTRON_RENDERER_URL=http://localhost:3000 electron .",
-    "electron:pack": "cross-env BUILD_TARGET=electron vite build && electron-builder --dir",
-    "electron:build": "cross-env BUILD_TARGET=electron vite build && electron-builder"
+    "electron:pack": "cross-env BUILD_TARGET=electron vite build && electron-builder --config electron-builder.yml --dir",
+    "electron:build": "cross-env BUILD_TARGET=electron vite build && electron-builder --config electron-builder.yml"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",
