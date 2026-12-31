@@ -4,12 +4,11 @@ copyright: Copyright © ClarityPDF
 
 directories:
   output: release
-  buildResources: build
+  buildResources: electron/assets
 
 files:
   - dist/**/*
   - electron/**/*
-  - build/icon.*
   - package.json
   # Exclude packages already bundled into dist/ or only used by the web server
   # (keeps electron-updater and its dependencies intact)
@@ -31,13 +30,13 @@ files:
 asar: true
 
 extraResources:
-  - from: build/icon.ico
-    to: build/icon.ico
-  - from: build/icon.png
-    to: build/icon.png
+  - from: electron/assets/icon.ico
+    to: assets/icon.ico
+  - from: electron/assets/icon.png
+    to: assets/icon.png
 
 win:
-  icon: build/icon.ico
+  icon: electron/assets/icon.ico
   target:
     - target: nsis
       arch:
@@ -51,12 +50,12 @@ nsis:
   createDesktopShortcut: true
   createStartMenuShortcut: true
   shortcutName: ClarityPDF
-  installerIcon: build/icon.ico
-  uninstallerIcon: build/icon.ico
-  installerHeaderIcon: build/icon.ico
+  installerIcon: electron/assets/icon.ico
+  uninstallerIcon: electron/assets/icon.ico
+  installerHeaderIcon: electron/assets/icon.ico
 
 mac:
-  icon: build/icon.png
+  icon: electron/assets/icon.png
   target:
     - target: dmg
       arch:
@@ -66,7 +65,7 @@ mac:
   category: public.app-category.productivity
 
 linux:
-  icon: build/icon.png
+  icon: electron/assets/icon.png
   target:
     - AppImage
   category: Office

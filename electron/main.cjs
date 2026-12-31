@@ -28,8 +28,8 @@ if (process.platform === 'win32') {
 function getAppIconPath() {
   const fileName = process.platform === 'win32' ? 'icon.ico' : 'icon.png';
   const candidates = [
-    path.join(process.resourcesPath || '', 'build', fileName),
-    path.resolve(__dirname, '../build', fileName),
+    path.join(process.resourcesPath || '', 'assets', fileName),
+    path.resolve(__dirname, 'assets', fileName),
     path.resolve(__dirname, '../public', 'icon.png'),
   ];
   for (const candidate of candidates) {
@@ -41,7 +41,7 @@ function getAppIconPath() {
       // Ignore unreadable path
     }
   }
-  return path.resolve(__dirname, '../build', fileName);
+  return path.resolve(__dirname, 'assets', fileName);
 }
 
 function loadAppIcon() {
