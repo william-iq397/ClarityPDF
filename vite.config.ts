@@ -7,6 +7,9 @@ import {defineConfig} from 'vite';
 export default defineConfig(() => {
   return {
     base: process.env.BUILD_TARGET === 'electron' ? './' : '/',
+    define: {
+      'import.meta.env.VITE_BUILD_TARGET': JSON.stringify(process.env.BUILD_TARGET || 'web'),
+    },
     plugins: [
       react(),
       tailwindcss(),

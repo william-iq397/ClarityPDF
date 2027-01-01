@@ -24,6 +24,7 @@ import {
 import type { BoundingBoxNorm, BrushStroke, PageState, TextBlock, TextStyle } from './types/pdf';
 import type { LicenseStatus, RecentFileEntry, StorageInfo, UpdaterStatus } from './types/desktop';
 import {
+  analyzePageWithAI,
   buildExportReviewItems,
   exportEditedPdf,
   extractNativeBlocks,
@@ -48,12 +49,15 @@ import {
   type ScanEnhanceMode,
 } from './lib/documentScanner';
 import {
+  buildMemoryPromptPayload,
   clearAiMemory,
   loadAiMemory,
   recordManualEditLearning,
   recordUserInstruction,
   type AiMemoryState,
 } from './lib/aiMemory';
+import { buildWholePaperAiSummary, createWholePaperOverviewImage } from './lib/wholePaperContext';
+import { isWebAiModeEnabled } from './lib/featureFlags';
 import { analyzePageLocally } from './lib/localOcrEngine';
 import { runLocalRuleEdit } from './lib/localCommandEngine';
 import { desktopBridge } from './lib/desktopBridge';
@@ -171,6 +175,19 @@ export default function App() {
   const [brushLayer, setBrushLayer] = useState<'below' | 'above'>('below');
   const [eyedropperTarget, setEyedropperTarget] = useState<'ink' | 'brush'>('ink');
 
+  // Web-only AI mode toggle (always false in Electron desktop app / electron builds)
+  const webAiAvailable = useMemo(() => isWebAiModeEnabled(), []);
+  const [engineMode, setEngineMode] = useState<'local' | 'ai'>(() => {
+    if (!isWebAiModeEnabled()) return 'local';
+    try {
+      const saved = window.localStorage.getItem('claritypdf_engine_mode');
+      return saved === 'local' ? 'local' : 'ai';
+    } catch {
+      return 'ai';
+    }
+  });
+  const useAiNow = webAiAvailable && engineMode === 'ai';
+
   // Offline local engine progress & desktop shell state
   const [localScanProgress, setLocalScanProgress] = useState<number | null>(null);
   const [currentPath, setCurrentPath] = useState<string>(() =>
@@ -228,6 +245,20 @@ export default function App() {
       setToastMsg((curr) => (curr === msg ? null : curr));
     }, 2800);
   }, []);
+
+  const handleChangeEngineMode = useCallback(
+    (nextMode: 'local' | 'ai') => {
+      if (!webAiAvailable) return;
+      setEngineMode(nextMode);
+      try {
+        window.localStorage.setItem('claritypdf_engine_mode', nextMode);
+      } catch {
+        // Ignore storage errors
+      }
+      showToast(nextMode === 'ai' ? 'تم تفعيل وضع الذكاء الاصطناعي' : 'تم تفعيل الوضع المحلي');
+    },
+    [showToast, webAiAvailable],
+  );
 
   // Listen for SPA navigation (used for /admin route)
   useEffect(() => {
@@ -687,6 +718,20 @@ export default function App() {
 
       if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
         nextBlocks = nativeRes.blocks;
+      } else if (useAiNow) {
+        const result = await analyzePageWithAI(
+          canvas,
+          currentPageIndex,
+          currentPage.heightPt,
+          undefined,
+          controller.signal,
+          currentPage.blocks,
+        );
+        if (controller.signal.aborted) return;
+        nextBlocks = result.blocks;
+        isScannedOrPhoto = result.isScannedOrPhoto;
+        estimatedBlur = result.estimatedBlur;
+        estimatedGrain = result.estimatedGrain;
       } else {
         const result = await analyzePageLocally(
           canvas,
@@ -747,7 +792,7 @@ export default function App() {
         setLocalScanProgress(null);
       }
     }
-  }, [currentPage, currentPageIndex, pages, showToast]);
+  }, [currentPage, currentPageIndex, pages, showToast, useAiNow]);
 
   const handleDrawRegionComplete = useCallback(
     async (box: BoundingBoxNorm) => {
@@ -773,15 +818,24 @@ export default function App() {
       setErrorBanner(null);
 
       try {
-        const result = await analyzePageLocally(
-          canvas,
-          currentPageIndex,
-          currentPage.heightPt,
-          box,
-          controller.signal,
-          (pct) => setLocalScanProgress(pct),
-          currentPage.blocks,
-        );
+        const result = useAiNow
+          ? await analyzePageWithAI(
+              canvas,
+              currentPageIndex,
+              currentPage.heightPt,
+              box,
+              controller.signal,
+              currentPage.blocks,
+            )
+          : await analyzePageLocally(
+              canvas,
+              currentPageIndex,
+              currentPage.heightPt,
+              box,
+              controller.signal,
+              (pct) => setLocalScanProgress(pct),
+              currentPage.blocks,
+            );
         if (controller.signal.aborted) return;
         setHistoryPast((past) => [...past.slice(-24), clonePages(pages)]);
         setHistoryFuture([]);
@@ -874,7 +928,7 @@ export default function App() {
         }
       }
     },
-    [currentPage, currentPageIndex, pages, showToast],
+    [currentPage, currentPageIndex, pages, showToast, useAiNow],
   );
 
   const handleUpdateBlock = useCallback(
@@ -1180,6 +1234,20 @@ export default function App() {
 
           if (!nativeRes.needsVisualOcr && nativeRes.blocks.length > 0) {
             scannedBlocks = nativeRes.blocks;
+          } else if (useAiNow) {
+            const scanRes = await analyzePageWithAI(
+              canvas,
+              currentPageIndex,
+              currentPage.heightPt,
+              undefined,
+              controller.signal,
+              activeBlocks,
+            );
+            if (controller.signal.aborted) return;
+            scannedBlocks = scanRes.blocks;
+            isScannedOrPhoto = scanRes.isScannedOrPhoto;
+            estimatedBlur = scanRes.estimatedBlur;
+            estimatedGrain = scanRes.estimatedGrain;
           } else {
             const scanRes = await analyzePageLocally(
               canvas,
@@ -1261,15 +1329,66 @@ export default function App() {
           setAiMemory((mem) => recordUserInstruction(mem, message, selectedBlock?.text));
         }
 
-        const data: any = runLocalRuleEdit({
-          message: message || '',
-          selectedBlock,
-          pageBlocks: activeBlocks,
-          baseCanvas: resolvedBaseCanvas,
-          pageHeightPt: currentPage.heightPt,
-          memory: aiMemory,
-          isPartialSelection,
-        });
+        let data: any;
+        if (useAiNow) {
+          setAgentBusyText('جارٍ التحليل والتنفيذ…');
+          const fullPageImageBase64 = resolvedBaseCanvas
+            ? createWholePaperOverviewImage(resolvedBaseCanvas, selectedBlock?.box ?? null, 580, 0.56)
+            : undefined;
+          const wholePaperSummary = buildWholePaperAiSummary(
+            activeBlocks,
+            resolvedBaseCanvas,
+            currentPage.heightPt,
+          );
+          const compactPageBlocks = activeBlocks.slice(0, 120).map((b) => ({
+            id: b.id,
+            text: b.text,
+            originalText: b.originalText,
+            box: b.box,
+            style: b.style,
+          }));
+          const resp = await fetch('/api/agent-edit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              message: message || '',
+              selectedBlock: selectedBlock
+                ? {
+                    id: selectedBlock.id,
+                    text: selectedBlock.text,
+                    originalText: selectedBlock.originalText,
+                    box: selectedBlock.box,
+                    style: selectedBlock.style,
+                    offsetXPt: selectedBlock.offsetXPt,
+                    offsetYPt: selectedBlock.offsetYPt,
+                  }
+                : null,
+              pageBlocks: compactPageBlocks,
+              beforeImageBase64: beforeThumb,
+              afterImageBase64: afterThumb,
+              fullPageImageBase64,
+              wholePaperSummary,
+              learnedProfile: buildMemoryPromptPayload(aiMemory, selectedBlock?.text || message),
+              isPartialSelection,
+            }),
+          });
+          if (!resp.ok) {
+            const errPayload = await resp.json().catch(() => ({}));
+            throw new Error(errPayload?.error || `فشل طلب المساعد (${resp.status}).`);
+          }
+          data = await resp.json();
+        } else {
+          data = runLocalRuleEdit({
+            message: message || '',
+            selectedBlock,
+            pageBlocks: activeBlocks,
+            baseCanvas: resolvedBaseCanvas,
+            pageHeightPt: currentPage.heightPt,
+            memory: aiMemory,
+            isPartialSelection,
+          });
+        }
 
         // Normalize single or multi-block edits returned by the server
         const rawEdits: Array<{ targetBlockId: string; changes: Record<string, any> }> = Array.isArray(data.edits)
@@ -1493,7 +1612,7 @@ export default function App() {
         }
       }
     },
-    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId],
+    [aiMemory, currentBaseCanvas, currentPage, currentPageIndex, isAgentBusy, pages, selectedBlock, selectedBlockId, useAiNow],
   );
 
   const handleCancelAgent = useCallback(() => {
@@ -1750,6 +1869,9 @@ export default function App() {
                 onAutoMatch={handleAutoMatch}
                 onCancelBusy={handleCancelAgent}
                 onCollapse={() => setLeftOpen(false)}
+                showAiModeToggle={webAiAvailable}
+                engineMode={useAiNow ? 'ai' : 'local'}
+                onChangeEngineMode={handleChangeEngineMode}
               />
             </div>
           </>

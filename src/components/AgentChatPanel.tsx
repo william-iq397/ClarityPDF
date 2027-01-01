@@ -37,6 +37,9 @@ interface AgentChatPanelProps {
   onAutoMatch: () => void;
   onCancelBusy?: () => void;
   onCollapse: () => void;
+  showAiModeToggle?: boolean;
+  engineMode?: 'local' | 'ai';
+  onChangeEngineMode?: (mode: 'local' | 'ai') => void;
 }
 
 export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
@@ -51,6 +54,9 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
   onAutoMatch,
   onCancelBusy,
   onCollapse,
+  showAiModeToggle = false,
+  engineMode = 'local',
+  onChangeEngineMode,
 }) => {
   const [input, setInput] = useState('');
   const [showMemory, setShowMemory] = useState(false);
@@ -104,6 +110,36 @@ export const AgentChatPanel: React.FC<AgentChatPanelProps> = ({
           <PanelLeftClose className="w-4 h-4" />
         </button>
       </div>
+
+      {/* Optional web-only AI / Local mode switcher (hidden in Electron & when flag is off) */}
+      {showAiModeToggle && onChangeEngineMode && (
+        <div className="px-3 py-2 border-b border-[#e2e5ea] bg-[#fafbfc] shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-[#eef0f3] text-[11px] font-medium">
+            <button
+              type="button"
+              onClick={() => onChangeEngineMode('ai')}
+              className={`h-7 rounded-md transition-colors whitespace-nowrap ${
+                engineMode === 'ai'
+                  ? 'bg-white text-[#111827] shadow-xs font-semibold'
+                  : 'text-[#6b7280] hover:text-[#111827]'
+              }`}
+            >
+              وضع الذكاء الاصطناعي
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeEngineMode('local')}
+              className={`h-7 rounded-md transition-colors whitespace-nowrap ${
+                engineMode === 'local'
+                  ? 'bg-white text-[#111827] shadow-xs font-semibold'
+                  : 'text-[#6b7280] hover:text-[#111827]'
+              }`}
+            >
+              وضع محلي
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Expandable Learned Memory Panel */}
       {showMemory && (
